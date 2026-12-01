@@ -1,0 +1,67 @@
+name: Import NFL data
+
+on:
+  schedule:
+    - cron: '17 10 * * 1-5'
+    - cron: '37 13,16 * * 2'
+  workflow_dispatch:
+    inputs:
+      season:
+        description: 'NFL season (blank uses the current NFL season)'
+        required: false
+        type: string
+      week:
+        description: 'Regular-season week 1-18 (blank imports the two most recent started weeks)'
+        required: false
+        type: string
+      upload:
+        description: 'Send the artifact to the configured Cloudflare import endpoint'
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nflverse-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    if: github.event_name == 'workflow_dispatch' || vars.FPM_IMPORT_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      FPM_IMPORT_URL: ${{ vars.FPM_IMPORT_URL }}
+      FPM_IMPORT_TOKEN: ${{ secrets.FPM_IMPORT_TOKEN }}
+      REQUESTED_SEASON: ${{ inputs.season || vars.FPM_SEASON }}
+      REQUESTED_WEEK: ${{ inputs.week }}
+      SEND_IMPORT: ${{ github.event_name == 'schedule' || inputs.upload }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: '4.6.1'
+          use-public-rspm: true
+      - name: Restore locked R dependencies
+        run: Rscript --vanilla scripts/setup-r.R
+      - name: Test mappings and manual CSV validation
+        run: Rscript --vanilla tests/r/importer-tests.R
+      - name: Prepare or upload NFL data
+        shell: bash
+        run: |
+          args=()
+          if [[ -n "$REQUESTED_SEASON" ]]; then args+=(--season "$REQUESTED_SEASON"); fi
+          if [[ -n "$REQUESTED_WEEK" ]]; then args+=(--week "$REQUESTED_WEEK"); else args+=(--recent); fi
+          if [[ "$SEND_IMPORT" == "true" ]]; then args+=(--upload); fi
+          Rscript --vanilla scripts/import-nflverse.R "${args[@]}"
+      - name: Keep import manifests and previews for retries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nflverse-import-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/import-*/
+          if-no-files-found: ignore
+          retention-days: 30

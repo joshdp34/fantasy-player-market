@@ -1,0 +1,39 @@
+{
+  "id": "initial-plan-weekly-price-example",
+  "formulaVersion": "fpm-v1",
+  "source": "Initial_plan.txt sections 3 and 15",
+  "input": {
+    "previousPriceCents": 6000,
+    "fantasyPointsNewestFirst": [25, 18, 12],
+    "sharesBought": 150,
+    "sharesSold": 50,
+    "startingSharesOutstanding": 500
+  },
+  "config": {
+    "weights": [0.5, 0.3, 0.2],
+    "basePrice": 10,
+    "performanceMultiplier": 3,
+    "alpha": 0.25,
+    "lambda": 0.2,
+    "liquidityFloor": 200,
+    "maxWeeklyChange": 0.15,
+    "minPrice": 5,
+    "maxPrice": 200
+  },
+  "expected": {
+    "performanceRating": 20.3,
+    "targetPrice": 70.9,
+    "fundamentalPrice": 62.725,
+    "demand": 0.2,
+    "demandAdjustment": 0.04,
+    "unrestrictedPrice": 65.234,
+    "lowerLimitCents": 5100,
+    "upperLimitCents": 6900,
+    "finalPriceCents": 6523,
+    "percentageChange": 8.716666666666667
+  },
+  "comparison": {
+    "integerFields": "exact",
+    "floatingPointAbsoluteTolerance": 1e-10
+  }
+}

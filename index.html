@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#eef2f6" />
+    <script>
+      // Apply the saved light or dark choice before the first paint.
+      try {
+        if (localStorage.getItem('fpm-theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+          document
+            .querySelector('meta[name="theme-color"]')
+            .setAttribute('content', '#1c2028');
+        }
+      } catch {}
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,700;6..12,800&display=swap"
+      rel="stylesheet"
+    />
+    <meta
+      name="description"
+      content="Fantasy Player Market. Build a virtual NFL portfolio and follow its performance throughout the season."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Fantasy Player Market</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/client/main.tsx"></script>
+  </body>
+</html>

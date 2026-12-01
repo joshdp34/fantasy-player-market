@@ -1,0 +1,1479 @@
+# **Fantasy Player Market (FPM) — Web Application Development Plan**
+
+The goal is to create a web-based sports analytics competition in which users buy and sell virtual shares of professional athletes. Player stock prices are determined by historical athletic performance and market demand from other participants.
+
+users compete to maximize their portfolio value over a season. There is no real money, no entry fee, and no wagering.
+
+The application should be designed so that additional sports and separate competitions can eventually be added, but the initial implementation should focus on the NFL.
+
+
+
+# **1. Technology stack and architecture**
+
+Host the entire application and database on Cloudflare.
+
+| Component       | Technology                                         |
+| --------------- | -------------------------------------------------- |
+| Frontend        | React, TypeScript, Vite                            |
+| Styling         | Tailwind CSS                                       |
+| Backend         | Cloudflare Workers                                 |
+| API framework   | Hono                                               |
+| Database        | Cloudflare D1 (SQLite)                             |
+| Website hosting | Cloudflare Workers Static Assets                   |
+| Scheduled jobs  | Cloudflare Cron Triggers                           |
+| Authentication  | Google OAuth or university-approved authentication |
+| Bot protection  | Cloudflare Turnstile                               |
+| Sports data     | nflverse                                           |
+| Charts          | Recharts                                           |
+| Testing         | Vitest and Playwright                              |
+| Version control | GitHub                                             |
+| Deployment      | Cloudflare Wrangler                                |
+
+I recommend using **Cloudflare Workers with Static Assets** rather than maintaining separate frontend and backend deployments. Cloudflare supports serving HTML, CSS, JavaScript, images, and backend API routes from the same Worker deployment. D1 can be directly bound to the Worker, and Cron Triggers can run the weekly market updates.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developers.cloudflare.com\&sz=32)
+
+Cloudflare Workers docs+2
+
+
+
+The frontend should never access the database directly. All trading, calculations, authentication, and database modifications must be handled by the backend Worker.
+
+# **2. Core game rules**
+
+Use the following initial settings. All of these should eventually be configurable through an administrator dashboard.
+
+| Setting                            | Default value                           |
+| ---------------------------------- | --------------------------------------- |
+| Starting virtual cash              | $10,000                                 |
+| Initial sport                      | NFL                                     |
+| Eligible positions                 | QB, RB, WR, TE                          |
+| Player pool                        | Approximately 250 players               |
+| Minimum purchase                   | 1 share                                 |
+| Maximum shares per player per user | 50                                      |
+| Maximum portfolio concentration    | 20% at purchase                         |
+| Minimum stock price                | $5                                      |
+| Maximum stock price                | $200                                    |
+| Maximum weekly price change        | ±15%                                    |
+| Trading frequency                  | Anytime during open periods             |
+| Price update frequency             | Weekly                                  |
+| Short selling                      | Not allowed                             |
+| Margin trading                     | Not allowed                             |
+| Transaction fee                    | 0% initially                            |
+| Dividends                          | Disabled initially                      |
+| Competition duration               | Weekly and season |
+
+users should be able to own shares of multiple players. Multiple users can own shares of the same player.
+
+Shares are purchased from and sold back to a virtual exchange rather than requiring another user to be on the opposite side of every transaction.
+
+
+
+The winner is determined by total portfolio value at the end of the competition.
+
+\\[ V\_{j,t}=C\_{j,t}+\sum\_{i=1}^{N}q\_{j,i,t}P\_{i,t} \\]
+
+where:
+
+- \\(V\_{j,t}\\) = portfolio value for participant \\(j\\)
+- \\(C\_{j,t}\\) = available virtual cash
+- \\(q\_{j,i,t}\\) = number of shares of player \\(i\\) owned
+- \\(P\_{i,t}\\) = current price of player \\(i\\)
+
+Portfolio return is calculated as
+
+\\[ Return\_{j,t}= 100\left(\frac{V\_{j,t}-V\_{j,0}}{V\_{j,0}}\right). \\]
+
+# **3. Player stock pricing algorithm**
+
+This is the most important component of the application. The pricing algorithm should be implemented as a standalone TypeScript module with comprehensive unit tests.
+
+There are five steps in determining each player's new price.
+
+## **3.1. Calculate fantasy points**
+
+Calculate fantasy points directly from official player statistics rather than relying on an external fantasy projection provider.
+
+Use a half-PPR scoring system initially.
+
+| Statistic                       | Fantasy points |
+| ------------------------------- | -------------- |
+| Passing yard                    | +0.04          |
+| Passing touchdown               | +4             |
+| Interception thrown             | −2             |
+| Rushing yard                    | +0.10          |
+| Rushing touchdown               | +6             |
+| Reception                       | +0.50          |
+| Receiving yard                  | +0.10          |
+| Receiving touchdown             | +6             |
+| Fumble lost                     | −2             |
+| Successful two-point conversion | +2             |
+
+The scoring equation is
+
+\\[ \begin{aligned} FP\_{i,t}={}&0.04(PassYds)+4(PassTD)\\\ &-2(INT)+0.10(RushYds)\\\ &+6(RushTD)+0.50(Rec)\\\ &+0.10(RecYds)+6(RecTD)\\\ &-2(FumLost)+2(TwoPt). \end{aligned} \\]
+
+The fantasy scoring weights should be stored as competition settings so that other scoring formats can be implemented later.
+
+## **3.2. Calculate recent performance rating**
+
+Use the player's three most recent eligible game performances.
+
+\\[ \boxed{ R\_{i,t}=0.50FP\_{i,t} +0.30FP\_{i,t-1} +0.20FP\_{i,t-2} } \\]
+
+The most recent game has the greatest influence.
+
+For example:
+
+| Game                   | Fantasy points | Weight |
+| ---------------------- | -------------- | ------ |
+| Most recent            | 25             | 0.50   |
+| Second most recent     | 18             | 0.30   |
+| Third most recent      | 12             | 0.20   |
+| **Performance rating** | **20.3**       |        |
+
+The weights should be configurable, with their sum required to equal one.
+
+## **3.3. Calculate performance target price**
+
+Convert the performance rating into a dollar value.
+
+\\[ \boxed{ T\_{i,t}=b+cR\_{i,t} } \\]
+
+Use the initial parameters
+
+\\[ b=10,\qquad c=3. \\]
+
+For the previous example:
+
+\\[ T\_{i,t}=10+3(20.3)=\\$70.90. \\]
+
+The target price represents the player's value based entirely on recent athletic performance.
+
+It is not necessarily the price users actually pay for the stock.
+
+## **3.4. Calculate smoothed fundamental price**
+
+Rather than immediately changing the stock price to the performance target, move the existing price partway toward the target.
+
+\\[ \boxed{ F\_{i,t+1}= (1-\alpha)P\_{i,t}+\alpha T\_{i,t} } \\]
+
+Use
+
+\\[ \alpha=0.25. \\]
+
+Therefore,
+
+\\[ F\_{i,t+1}=0.75P\_{i,t}+0.25T\_{i,t}. \\]
+
+Suppose the current stock price is $60 and the performance target is $70.90.
+
+\\[ F\_{i,t+1} =0.75(60)+0.25(70.90) =\\$62.725. \\]
+
+This gives prices memory and reduces extreme price movements caused by individual games.
+
+## **3.5. Calculate market demand**
+
+Define:
+
+\\[ B\_{i,t}=\text{shares purchased during period }t \\]
+
+\\[ S\_{i,t}=\text{shares sold during period }t \\]
+
+\\[ O\_{i,t}=\text{shares held at the start of period }t. \\]
+
+The original demand equation is
+
+\\[ D\_{i,t}=\frac{B\_{i,t}-S\_{i,t}}{O\_{i,t}}. \\]
+
+However, this could be unstable when very few shares are owned. I recommend modifying the denominator and bounding the result:
+
+\\[ \boxed{ D\_{i,t}= \operatorname{clip}\left( \frac{B\_{i,t}-S\_{i,t}} {\max(O\_{i,t},L)},-1,1 \right) } \\]
+
+where \\(L\\) is a liquidity parameter.
+
+Start with
+
+\\[ L=200. \\]
+
+This is a price-stability parameter, not a limit on the number of shares available for purchase.
+
+For example:
+
+| Market statistic            | Value |
+| --------------------------- | ----- |
+| Shares purchased            | 150   |
+| Shares sold                 | 50    |
+| Starting shares outstanding | 500   |
+| Net purchases               | 100   |
+| Demand rating               | 0.20  |
+
+The demand rating can range from −1 to +1.
+
+## **3.6. Apply the market-demand adjustment**
+
+Calculate the unbounded new price:
+
+\\[ \boxed{ P^\*\_{i,t+1}= F\_{i,t+1}(1+\lambda D\_{i,t}) } \\]
+
+Use
+
+\\[ \lambda=0.20. \\]
+
+Continuing the previous example:
+
+\\[ P^\*\_{i,t+1} =62.725(1+0.20(0.20)) =\\$65.234. \\]
+
+Thus, the price after rounding would be $65.23, subject to the price movement limits.
+
+## **3.7. Apply price restrictions**
+
+Restrict weekly price changes to ±15%.
+
+\\[ \boxed{ P\_{i,t+1}= \operatorname{clip}\left( P^\*\_{i,t+1}, \max(5,0.85P\_{i,t}), \min(200,1.15P\_{i,t}) \right) } \\]
+
+Round the final price to the nearest cent.
+
+The complete pricing model is therefore
+
+\\[ \boxed{ P^\*\_{i,t+1}= \left[ 0.75P\_{i,t} +0.25(10+3R\_{i,t}) \right]\(1+0.20D\_{i,t}) } \\]
+
+followed by the price restrictions.
+
+All components of the pricing calculation should be stored in the database so users can see exactly why a player's price changed.
+
+## **Interactive example of the pricing model**
+
+The following calculator demonstrates how the pricing algorithm would work. It could also be incorporated into the game's rules page.
+
+WEEKLY STOCK PRICE SIMULATOR
+
+Current stock price
+
+# **$60.00**
+
+New stock price
+
+# **$65.23**
+
++8.72%
+
+**Recent player performance**
+
+Most recent game (50%)
+
+25 FP
+
+Second most recent game (30%)
+
+18 FP
+
+Third most recent game (20%)
+
+12 FP
+
+**Market activity**
+
+Shares purchased
+
+150
+
+Shares sold
+
+50
+
+Starting shares outstanding
+
+500
+
+Performance rating
+
+20.30
+
+Performance target price
+
+$70.90
+
+Smoothed fundamental price
+
+$62.72
+
+Net demand
+
+0.200
+
+Demand price adjustment
+
+4.00%
+
+Unrestricted price
+
+$65.23
+
+
+
+Reset example
+
+# **4. Initialize player prices**
+
+When a new competition begins, initial prices need to be determined without any previous trading history.
+
+Use:
+
+\\[ P\_{i,0}=\operatorname{clip}(10+3R\_{i,0},5,200). \\]
+
+Calculate the initial rating using the three most recent regular-season games available before the competition starts.
+
+If starting before the NFL season, use games from the previous regular season.
+
+### **Players with limited history**
+
+| Available games | Pricing method                                  |
+| --------------- | ----------------------------------------------- |
+| Three or more   | 50%, 30%, 20% weighted average                  |
+| Two             | Renormalize the 50% and 30% weights             |
+| One             | Use the available performance                   |
+| Zero            | Use the median rating for the player's position |
+
+Rookies should receive the positional median starting price by default. This could create interesting investment opportunities early in the season.
+
+### **Injuries, inactive players and bye weeks**
+
+A distinction needs to be made between a player who performs poorly, a player who does not participate, and a player whose team does not play.
+
+| Situation                     | Treatment                                  |
+| ----------------------------- | ------------------------------------------ |
+| Plays and scores zero points  | Include zero FP                            |
+| Team has a bye week           | Do not add a performance observation       |
+| Player is confirmed inactive  | Add zero FP for the scheduled game         |
+| Player is injured during game | Use actual FP                              |
+| Missing or incomplete data    | Delay settlement rather than assume zero   |
+| Player changes teams          | Retain stock and performance history       |
+| Player is released            | Retain existing shares; review eligibility |
+
+Including confirmed inactive games as zero prevents injured players from maintaining high performance-based valuations indefinitely.
+
+# **5. Weekly market schedule**
+
+For the first implementation, use a single weekly price-update cycle with a global trading cutoff.
+
+1. **Tuesday — Market opens**
+
+   New prices are published. Portfolio values and leaderboards are updated.
+2. **Tuesday through Thursday — Trading period**
+
+   users research players, purchase shares and sell existing holdings at posted prices.
+3. **First kickoff — Market closes**
+
+   All trades are locked and market demand is finalized.
+4. **Thursday through Monday — NFL games**
+
+   Player statistics are collected. users can monitor results but cannot trade.
+5. **Tuesday — Weekly settlement**
+
+   Calculate fantasy points, performance ratings, demand and new prices. Publish updated standings and reopen trading.
+
+I recommend locking the entire exchange before the first game of the NFL week rather than allowing trading until each individual player's kickoff. This prevents users from using known Thursday or Sunday results to redistribute their portfolios before the weekly settlement.
+
+The cutoff should be determined dynamically from the NFL schedule, not hard-coded to Thursday night.
+
+### **Market states**
+
+Implement the following competition states:
+
+```
+DRAFT
+OPEN
+LOCKED
+SETTLING
+COMPLETED
+PAUSED
+```
+
+Only allow trades when the market is `OPEN` and the server time precedes the trading deadline.
+
+# **6. Database design**
+
+Use Cloudflare D1 as the persistent database.
+
+Design the database to support multiple sports, seasons and competitions, even though the initial release only supports NFL.
+
+## **6.1. Main database tables**
+
+| Table                  | Purpose                              |
+| ---------------------- | ------------------------------------ |
+| `users`                | User accounts                        |
+| `sessions`             | Authentication sessions              |
+| `competitions`         | Individual competitions              |
+| `competition_settings` | Scoring and pricing parameters       |
+| `competition_members`  | Participants and cash balances       |
+| `players`              | Athlete information                  |
+| `competition_players`  | Eligible players in each competition |
+| `games`                | Sports schedules and game results    |
+| `player_game_stats`    | Raw game-level player statistics     |
+| `market_periods`       | Weekly market cycles                 |
+| `market_prices`        | Historical stock prices              |
+| `holdings`             | Current user shares                  |
+| `trades`               | Complete transaction history         |
+| `cash_ledger`          | Cash credits and debits              |
+| `portfolio_snapshots`  | Historical portfolio values          |
+| `settlement_runs`      | Weekly processing history            |
+| `data_imports`         | Sports data ingestion history        |
+| `audit_logs`           | Administrative actions               |
+
+## **6.2. Important table fields**
+
+### `users`
+
+```
+id
+email
+display_name
+oauth_provider
+oauth_subject
+role
+created_at
+updated_at
+```
+
+Roles:
+
+- `user`
+- `admin`
+
+### `competitions`
+
+```
+id
+name
+description
+sport
+league
+season
+start_date
+end_date
+status
+join_code
+current_period_id
+created_at
+```
+
+### `competition_settings`
+
+```
+competition_id
+starting_cash_cents
+performance_weight_1
+performance_weight_2
+performance_weight_3
+base_price_cents
+performance_multiplier
+smoothing_alpha
+demand_lambda
+liquidity_parameter
+maximum_weekly_change
+minimum_price_cents
+maximum_price_cents
+maximum_shares_per_player
+maximum_concentration
+transaction_fee_rate
+fantasy_scoring_json
+formula_version
+```
+
+The parameters used for each settlement must also be preserved in an immutable configuration snapshot.
+
+### `competition_members`
+
+```
+id
+competition_id
+user_id
+cash_balance_cents
+starting_cash_cents
+joined_at
+status
+```
+
+Unique constraint:
+
+```
+competition_id + user_id
+```
+
+### `players`
+
+```
+id
+external_player_id
+sport
+league
+first_name
+last_name
+display_name
+position
+team
+jersey_number
+status
+created_at
+updated_at
+```
+
+Use the nflverse player identifier rather than the player's name when joining sports data.
+
+### `competition_players`
+
+```
+competition_id
+player_id
+is_tradeable
+initial_price_cents
+added_at
+```
+
+### `player_game_stats`
+
+```
+id
+player_id
+game_id
+season
+week
+participation_status
+passing_yards
+passing_touchdowns
+interceptions
+rushing_yards
+rushing_touchdowns
+receptions
+receiving_yards
+receiving_touchdowns
+fumbles_lost
+two_point_conversions
+source_updated_at
+```
+
+Calculate fantasy points from these statistics using the competition's scoring configuration. Do not assume every competition uses identical scoring.
+
+### `market_periods`
+
+```
+id
+competition_id
+period_number
+season
+week
+opens_at
+closes_at
+settled_at
+status
+```
+
+### `market_prices`
+
+This is one of the most important tables because it provides a complete explanation for price movements.
+
+```
+id
+competition_id
+market_period_id
+player_id
+previous_price_cents
+fantasy_points_game_1
+fantasy_points_game_2
+fantasy_points_game_3
+performance_rating
+performance_target_cents
+fundamental_price
+starting_shares_outstanding
+shares_bought
+shares_sold
+net_demand
+demand_adjustment
+unrestricted_price
+final_price_cents
+percentage_change
+formula_version
+created_at
+```
+
+Use a unique constraint on competition, market period and player.
+
+Every historical price should be retained permanently for the duration of the competition.
+
+### `holdings`
+
+```
+id
+competition_id
+user_id
+player_id
+quantity
+total_cost_basis_cents
+updated_at
+```
+
+Unique constraint:
+
+```
+competition_id + user_id + player_id
+```
+
+### `trades`
+
+```
+id
+competition_id
+market_period_id
+user_id
+player_id
+trade_type
+quantity
+price_per_share_cents
+transaction_fee_cents
+total_amount_cents
+idempotency_key
+created_at
+```
+
+Every executed trade should be immutable.
+
+### `portfolio_snapshots`
+
+```
+id
+competition_id
+market_period_id
+user_id
+cash_balance_cents
+holdings_value_cents
+total_portfolio_value_cents
+portfolio_return
+leaderboard_rank
+created_at
+```
+
+These records will provide the historical data for portfolio performance graphs.
+
+### **Database requirements**
+
+Codex should implement foreign keys, unique constraints, appropriate indexes and database-level checks that prevent negative cash balances or share quantities.
+
+Store monetary balances as **integer cents**, not floating-point dollar values. Floating-point calculations may be used in the pricing model, but the final executable stock price must be converted to integer cents.
+
+# **7. NFL data collection**
+
+I recommend using nflverse as the initial sports data source. No external fantasy-point projections are necessary.
+
+The nflverse project provides player-level game statistics and NFL game schedules. The corresponding R functions are `load_player_stats()` and `load_schedules()`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://nflreadr.nflverse.com\&sz=32)
+
+load_player_stats • nflreadr+1
+
+
+
+Resources:
+
+- [nflverse GitHub data repository](https://github.com/nflverse/nflverse-data?utm_source=chatgpt.com)
+- [nflreadr documentation](https://nflreadr.nflverse.com/?utm_source=chatgpt.com)
+- [Player statistics data dictionary](https://nflreadr.nflverse.com/articles/dictionary_player_stats.html?utm_source=chatgpt.com)
+- [Data availability and update schedule](https://nflreadr.nflverse.com/articles/nflverse_data_schedule.html?utm_source=chatgpt.com)
+
+## **7.1. Data ingestion module**
+
+Create a sports data provider interface so additional leagues can eventually be added.
+
+```
+interface SportsDataProvider {
+  getPlayers(season: number): Promise<Player[]>;
+
+  getSchedule(season: number): Promise<Game[]>;
+
+  getPlayerStats(
+    season: number,
+    week: number
+  ): Promise<PlayerGameStats[]>;
+
+  getGameStatuses(
+    season: number,
+    week: number
+  ): Promise<GameStatus[]>;
+}
+```
+
+Implement the first provider:
+
+```
+NFLVerseProvider
+```
+
+The Cloudflare Worker should download the appropriate machine-readable nflverse data files, validate the incoming data, transform it into the database schema and insert or update the records.
+
+Codex should inspect the current nflverse release assets and column definitions before implementing the downloader. Do not assume that historical file names or data schemas have remained unchanged.
+
+There is no need to install R on Cloudflare. The Worker can retrieve the same underlying data using TypeScript.
+
+## **7.2. Automated data imports**
+
+Create scheduled jobs for:
+
+| Job                              | Frequency                     |
+| -------------------------------- | ----------------------------- |
+| Update NFL schedule              | Daily                         |
+| Update player metadata           | Daily                         |
+| Import player statistics         | Periodically during game days |
+| Check market cutoff              | Every 5–15 minutes            |
+| Check settlement readiness       | Every 30–60 minutes           |
+| Update weekly prices             | Once per market period        |
+| Reconcile statistics corrections | Later in the week             |
+
+NFL data can receive subsequent statistical corrections. nflverse specifically documents corrections occurring during the early part of the following week.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://nflreadr.nflverse.com\&sz=32)
+
+nflreadr
+
+
+
+For competition fairness, I would freeze the data used at settlement. Later corrections can be stored for future performance calculations, but should not retroactively alter completed trades or historical stock prices.
+
+Provide an admin CSV import option as a fallback if the automated data source becomes unavailable.
+
+# **8. Trading engine**
+
+The trading engine should be implemented before developing the more advanced frontend features.
+
+## **8.1. Buying shares**
+
+When a user wants to purchase shares, the backend must validate:
+
+1. The user is authenticated and belongs to the competition.
+2. The competition is open for trading.
+3. The player is eligible for trading.
+4. The requested quantity is a positive integer.
+5. The submitted price version matches the current market price.
+6. The user has sufficient available cash.
+7. The purchase does not exceed the share limit.
+8. The purchase does not exceed the portfolio concentration limit.
+
+Calculate:
+
+\\[ Cost=qP+Fee. \\]
+
+Then update:
+
+\\[ Cash\_{new}=Cash\_{old}-Cost \\]
+
+and
+
+\\[ Shares\_{new}=Shares\_{old}+q. \\]
+
+Record the trade and the associated cash ledger entry.
+
+## **8.2. Selling shares**
+
+Validate the same market conditions and confirm the user owns enough shares.
+
+\\[ Proceeds=qP-Fee. \\]
+
+Then:
+
+\\[ Cash\_{new}=Cash\_{old}+Proceeds \\]
+
+and
+
+\\[ Shares\_{new}=Shares\_{old}-q. \\]
+
+users cannot sell shares they do not own.
+
+## **8.3. Transaction safety**
+
+All operations associated with a trade must be atomic.
+
+For example, if a cash deduction succeeds but the holdings update fails, the entire transaction must be rolled back.
+
+Cloudflare D1 supports transactional batches through its `batch()` API.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developers.cloudflare.com\&sz=32)
+
+Cloudflare D1 docs
+
+
+
+Codex must implement concurrency-safe database mutations, including checks inside the transaction rather than relying exclusively on an earlier application-level balance check. A failed validation must abort the transaction, not merely update zero rows while other statements succeed.
+
+Each trade request must contain an idempotency key so refreshing a page or retrying a failed network request does not accidentally execute the same transaction twice.
+
+# **9. Prevent market manipulation**
+
+This deserves special attention because the proposed demand-based formula creates opportunities for users to influence the value of their own portfolios.
+
+For example, if a stock has a low price and few outstanding shares, a user might buy many shares simply to increase the next posted price.
+
+The following safeguards should be included.
+
+| Safeguard                     | Purpose                                              |
+| ----------------------------- | ---------------------------------------------------- |
+| Liquidity denominator floor   | Prevent small purchases from causing extreme changes |
+| Demand rating capped at ±1    | Bound demand influence                               |
+| Maximum weekly price movement | Prevent runaway prices                               |
+| Maximum shares per player     | Limit accumulation                                   |
+| Portfolio concentration limit | Encourage diversification                            |
+| One account per participant   | Prevent manipulation through multiple accounts       |
+| No trading after kickoff      | Prevent trading using completed results              |
+| Trade audit history           | Detect suspicious coordinated activity               |
+| No leverage or short selling  | Keep the competition manageable                      |
+
+### **Optional additional safeguards**
+
+I would make these configurable rather than enabling all of them initially.
+
+- A small transaction fee of 0.5–1%.
+- Lower demand sensitivity, such as \\(\lambda=0.10\\).
+- A minimum number of distinct participants trading a stock before its demand adjustment is activated.
+- A cap on how much one participant's net purchases contribute to market demand.
+- Minimum holding periods.
+
+Importantly, the price limits alone do not eliminate manipulation. Before launching the game, simulate how participants could exploit the mechanism. The game should reward predicting athletic performance more than mechanically increasing the prices of stocks users already own.
+
+# **10. Web application pages**
+
+I would design the site to resemble a professional stock-trading platform combined with a fantasy sports dashboard.
+
+## **10.1. Landing page**
+
+Include the competition name, current season, brief game explanation, login, competition registration and a link to the rules.
+
+## **10.2. Dashboard**
+
+This is the main page users see after logging in.
+
+Example layout using fictional data:
+
+## **Fantasy Player Market**
+
+NFL · Week 6
+
+Market open
+
+Portfolio value
+
+# **$12,480.50**
+
++24.81% season return
+
+Available cash
+
+# **$2,140.50**
+
+Rank: 4 of 42
+
+$9.8K$10.5K$11.2K$12K$12.8KStartW1W2W3W4W5W6
+
+**Your holdings**
+
+| Player         | Shares | Price  | Change |
+| -------------- | ------ | ------ | ------ |
+| Josh Allen     | 40     | $93.50 | +5.2%  |
+| Ja'Marr Chase  | 30     | $83.00 | +8.1%  |
+| Bijan Robinson | 35     | $76.00 | -2.3%  |
+| Brock Bowers   | 25     | $58.00 | +3.7%  |
+
+Navigation
+
+Home
+
+Market
+
+Portfolio
+
+Rankings
+
+The dashboard should also include top market gainers, top losers, recent transactions, a countdown to market close and a link to player research.
+
+## **10.3. Market page**
+
+This page lists every tradeable athlete.
+
+### **Player market**
+
+Illustrative player prices and statistics
+
+AllQBRBWRTE
+
+Sort byStock price
+
+| Player                       | Price  | Change | Rating |
+| ---------------------------- | ------ | ------ | ------ |
+| Josh Allen<br>BUF · QB       | $93.50 | +5.2%  | 27.8   |
+| Lamar Jackson<br>BAL · QB    | $88.00 | -1.4%  | 25.9   |
+| Ja'Marr Chase<br>CIN · WR    | $83.00 | +8.1%  | 24.3   |
+| Justin Jefferson<br>MIN · WR | $79.00 | +6.2%  | 23.2   |
+| Bijan Robinson<br>ATL · RB   | $76.00 | -2.3%  | 20.6   |
+| De'Von Achane<br>MIA · RB    | $62.00 | +9.6%  | 19.1   |
+| Brock Bowers<br>LV · TE      | $58.00 | +3.7%  | 16.3   |
+| Trey McBride<br>ARI · TE     | $55.00 | -4.1%  | 14.8   |
+
+users should be able to filter and sort by player name, position, team, current price, weekly percentage change, recent fantasy points, demand, trading volume and performance target price.
+
+The difference between current price and performance target would be an especially useful research statistic:
+
+\\[ ValueGap_i= 100\left(\frac{T_i-P_i}{P_i}\right). \\]
+
+A positive value gap means the player's performance-based target exceeds the current stock price. It does not necessarily mean the stock is a good purchase, since future performance could change.
+
+## **10.4. Player detail page**
+
+Each player should have a dedicated page containing:
+
+## **Josh Allen**
+
+BUF · QB · Example data
+
+# **$93.50**
+
++5.20%
+
+Stock pricePerformance target
+
+$72$78$84$90$96W1W2W3W4W5W6
+
+Performance rating
+
+## **27.8**
+
+Target price
+
+## **$93.40**
+
+Net demand
+
+## **+0.18**
+
+**Game performance**
+
+09182736W1W2W3W4W5W6
+
+**Trading information**
+
+Previous period shares bought
+
+240
+
+
+
+Previous period shares sold
+
+150
+
+
+
+Previous period starting shares
+
+500
+
+
+
+Additional information should include:
+
+- Upcoming opponent and game time
+- Historical game statistics
+- Price history
+- Recent performance history
+- Historical market demand
+- Shares outstanding
+- Explanation of the most recent price change
+- Buy and sell controls
+- Current user's holdings in the player
+
+I would publish aggregate market demand only after each trading period closes. This prevents participants from exploiting real-time information about other users' purchases.
+
+## **10.5. Buy/sell interface**
+
+The following is an example of the transaction interface.
+
+### **Trade Josh Allen**
+
+Example transaction preview — no actual trade is executed here
+
+Buy sharesSell shares
+
+Current share price
+
+**$93.50**
+
+Number of shares
+
+1 shares5 shares10 shares20 shares
+
+Current cash
+
+$2,140.50
+
+
+
+Current holdings
+
+20 shares
+
+
+
+Purchase cost
+
+## **$935.00**
+
+Cash after transaction
+
+$1,205.50
+
+Shares after transaction
+
+30
+
+Transaction passes basic cash and share checks.
+
+The production version should display a confirmation screen before executing the transaction. The backend must also check concentration limits and all other trading restrictions.
+
+## **10.6. Portfolio page**
+
+Display:
+
+| Statistic            | Description                          |
+| -------------------- | ------------------------------------ |
+| Portfolio value      | Cash plus value of holdings          |
+| Available cash       | Funds available for purchases        |
+| Total return         | Percentage growth since joining      |
+| Unrealized gain/loss | Gain or loss on current holdings     |
+| Realized gain/loss   | Gain or loss from completed sales    |
+| Weekly return        | Change since last settlement         |
+| Position allocation  | Percentage invested in each position |
+| Cash allocation      | Percentage held as cash              |
+| Largest holding      | Greatest individual stock exposure   |
+| Portfolio history    | Weekly account valuation             |
+
+Use weighted-average cost basis for the initial implementation.
+
+## **10.7. Leaderboard page**
+
+### **Season leaderboard**
+
+Illustrative standings
+
+| Rank | Participant        | Value     | Return  |
+| ---- | ------------------ | --------- | ------- |
+| 1    | The Quant          | $14,280   | +42.80% |
+| 2    | Moneyball Mafia    | $13,620   | +36.20% |
+| 3    | Alpha Athletics    | $13,150   | +31.50% |
+| 4    | **Your Portfolio** | $12,480.5 | +24.80% |
+| 5    | Regression Kings   | $12,210   | +22.10% |
+| 6    | Gridiron Capital   | $11,850   | +18.50% |
+| 7    | The Outliers       | $9,740    | -2.60%  |
+
+Provide separate rankings for overall portfolio value, weekly return and best-performing portfolio over the last four weeks.
+
+Eventually, additional awards could recognize the best risk-adjusted return, best individual investment and best analytical strategy.
+
+## **10.8. Rules and methodology page**
+
+This page is particularly important because this is a sports analytics competition.
+
+Include all pricing equations, fantasy scoring rules, transaction restrictions, market schedule, examples of weekly settlements and the interactive price calculator.
+
+users should know exactly how the market works. The unknown quantity they are trying to predict is future performance and future demand, not the rules of the game.
+
+# **11. Administrator dashboard**
+
+Administrators should have a separate dashboard protected by server-side role-based authorization.
+
+| Feature                | Functionality                                 |
+| ---------------------- | --------------------------------------------- |
+| Competition management | Create, configure and archive competitions    |
+| Player management      | Add or disable eligible players               |
+| Member management      | Approve, invite or suspend participants       |
+| Pricing settings       | Configure pricing equation parameters         |
+| Scoring settings       | Configure fantasy point weights               |
+| Market controls        | Open, close, pause or resume trading          |
+| Data imports           | Download and validate sports data             |
+| Manual upload          | Import player stats from CSV                  |
+| Settlement preview     | Preview all calculated price changes          |
+| Settlement approval    | Publish new weekly prices                     |
+| Audit logs             | Review administrative and market activity     |
+| Data export            | Export trades, holdings, prices and standings |
+
+The administrator should be able to preview a settlement before it is published.
+
+A preview might look like:
+
+| Player   | Old price | Target | Demand | New price |
+| -------- | --------- | ------ | ------ | --------- |
+| Player A | $60.00    | $70.90 | +0.20  | $65.23    |
+| Player B | $80.00    | $65.00 | −0.30  | $71.68    |
+| Player C | $25.00    | $47.00 | +0.80  | $28.75    |
+| Player D | $45.00    | $30.00 | 0.00   | $41.25    |
+
+Player C is subject to the 15% weekly increase limit.
+
+Once approved, the settlement should be locked and stored permanently.
+
+# **12. Backend API endpoints**
+
+Create a REST API using Hono.
+
+### **Authentication**
+
+| Method | Endpoint             |
+| ------ | -------------------- |
+| GET    | `/api/auth/login`    |
+| GET    | `/api/auth/callback` |
+| POST   | `/api/auth/logout`   |
+| GET    | `/api/auth/me`       |
+
+### **Competitions and markets**
+
+| Method | Endpoint                                          |
+| ------ | ------------------------------------------------- |
+| GET    | `/api/competitions`                               |
+| GET    | `/api/competitions/:id`                           |
+| POST   | `/api/competitions/:id/join`                      |
+| GET    | `/api/competitions/:id/market`                    |
+| GET    | `/api/competitions/:id/status`                    |
+| GET    | `/api/competitions/:id/players`                   |
+| GET    | `/api/competitions/:id/players/:playerId`         |
+| GET    | `/api/competitions/:id/players/:playerId/history` |
+
+### **Trading and portfolios**
+
+| Method | Endpoint                                  |
+| ------ | ----------------------------------------- |
+| POST   | `/api/competitions/:id/trades/preview`    |
+| POST   | `/api/competitions/:id/trades/buy`        |
+| POST   | `/api/competitions/:id/trades/sell`       |
+| GET    | `/api/competitions/:id/trades`            |
+| GET    | `/api/competitions/:id/portfolio`         |
+| GET    | `/api/competitions/:id/portfolio/history` |
+| GET    | `/api/competitions/:id/leaderboard`       |
+
+### **Administration**
+
+| Method | Endpoint                                         |
+| ------ | ------------------------------------------------ |
+| POST   | `/api/admin/competitions`                        |
+| PATCH  | `/api/admin/competitions/:id/settings`           |
+| POST   | `/api/admin/competitions/:id/open`               |
+| POST   | `/api/admin/competitions/:id/close`              |
+| POST   | `/api/admin/competitions/:id/pause`              |
+| POST   | `/api/admin/competitions/:id/import-stats`       |
+| POST   | `/api/admin/competitions/:id/settlement/preview` |
+| POST   | `/api/admin/competitions/:id/settlement/publish` |
+| GET    | `/api/admin/competitions/:id/audit`              |
+
+All API inputs should be validated using Zod or a comparable schema-validation library.
+
+# **13. Suggested project folder structure**
+
+```
+fantasy-stock-market/
+│
+├── src/
+│   ├── client/
+│   │   ├── components/
+│   │   │   ├── charts/
+│   │   │   ├── market/
+│   │   │   ├── portfolio/
+│   │   │   └── trading/
+│   │   ├── pages/
+│   │   │   ├── Landing.tsx
+│   │   │   ├── Dashboard.tsx
+│   │   │   ├── Market.tsx
+│   │   │   ├── PlayerDetail.tsx
+│   │   │   ├── Portfolio.tsx
+│   │   │   ├── Leaderboard.tsx
+│   │   │   ├── Rules.tsx
+│   │   │   └── Admin.tsx
+│   │   ├── hooks/
+│   │   ├── api/
+│   │   └── App.tsx
+│   │
+│   ├── worker/
+│   │   ├── index.ts
+│   │   ├── routes/
+│   │   │   ├── auth.ts
+│   │   │   ├── competitions.ts
+│   │   │   ├── market.ts
+│   │   │   ├── trades.ts
+│   │   │   ├── portfolio.ts
+│   │   │   ├── leaderboard.ts
+│   │   │   └── admin.ts
+│   │   ├── services/
+│   │   │   ├── pricing.ts
+│   │   │   ├── trading.ts
+│   │   │   ├── fantasy-scoring.ts
+│   │   │   ├── portfolio.ts
+│   │   │   ├── settlement.ts
+│   │   │   └── market-demand.ts
+│   │   ├── providers/
+│   │   │   ├── types.ts
+│   │   │   └── nflverse.ts
+│   │   ├── scheduled/
+│   │   │   ├── import-stats.ts
+│   │   │   └── update-market.ts
+│   │   ├── middleware/
+│   │   └── db/
+│   │
+│   └── shared/
+│       ├── types.ts
+│       ├── constants.ts
+│       └── validation.ts
+│
+├── migrations/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── e2e/
+├── scripts/
+│   ├── seed-demo-data.ts
+│   └── simulate-market.ts
+├── docs/
+│   ├── GAME_RULES.md
+│   ├── PRICING_MODEL.md
+│   ├── DATABASE.md
+│   └── DEPLOYMENT.md
+├── public/
+├── AGENTS.md
+├── README.md
+├── wrangler.jsonc
+├── vite.config.ts
+├── package.json
+└── tsconfig.json
+```
+
+The `AGENTS.md` file should contain the permanent development instructions for Codex, including the requirement not to change the pricing equations or trading rules without approval.
+
+# **14. Weekly settlement algorithm**
+
+The settlement process is the core automated workflow.
+
+The algorithm should operate as follows:
+
+```
+1. Verify that the trading period is closed.
+
+2. Verify that all relevant NFL games are complete.
+
+3. Download the latest player statistics.
+
+4. Validate the completeness of the imported data.
+
+5. Calculate fantasy points for every eligible player.
+
+6. Retrieve each player's three most recent
+   eligible game performances.
+
+7. Calculate the weighted performance rating.
+
+8. Calculate the performance target price.
+
+9. Calculate the smoothed fundamental price.
+
+10. Aggregate market purchases and sales
+    from the closed trading period.
+
+11. Retrieve starting shares outstanding.
+
+12. Calculate the market-demand rating.
+
+13. Apply the demand price adjustment.
+
+14. Apply weekly and absolute price restrictions.
+
+15. Generate a settlement preview.
+
+16. Validate and publish the new prices.
+
+17. Calculate every participant's portfolio value.
+
+18. Generate historical portfolio snapshots.
+
+19. Update the leaderboard.
+
+20. Create the next trading period.
+
+21. Reopen the market.
+```
+
+The settlement process must be idempotent. Running the same settlement twice must not produce additional price changes.
+
+Stage all calculations before publishing. For larger settlements that require multiple database batches, users must continue seeing the previous published prices until the new settlement is completely ready. An atomic change of the active price-version pointer can accomplish this.
+
+# **15. TypeScript pricing engine**
+
+Give Codex the following as the reference implementation for the pricing model.
+
+```
+export interface PricingConfig {
+  weights: [number, number, number];
+  basePrice: number;
+  performanceMultiplier: number;
+  alpha: number;
+  lambda: number;
+  liquidityFloor: number;
+  maxWeeklyChange: number;
+  minPrice: number;
+  maxPrice: number;
+}
+
+export const DEFAULT_PRICING_CONFIG: PricingConfig = {
+  weights: [0.50, 0.30, 0.20],
+  basePrice: 10,
+  performanceMultiplier: 3,
+  alpha: 0.25,
+  lambda: 0.20,
+  liquidityFloor: 200,
+  maxWeeklyChange: 0.15,
+  minPrice: 5,
+  maxPrice: 200
+};
+
+export function clip(
+  value: number,
+  lower: number,
+  upper: number
+): number {
+  return Math.min(upper, Math.max(lower, value));
+}
+
+export function calculatePlayerPrice(
+  previousPriceCents: number,
+  fantasyPoints: [number, number, number],
+  sharesBought: number,
+  sharesSold: number,
+  startingSharesOutstanding: number,
+  config: PricingConfig = DEFAULT_PRICING_CONFIG
+) {
+  // Convert integer cents to dollars for modeling.
+  const previousPrice = previousPriceCents / 100;
+
+  // 1. Calculate performance rating.
+  const performanceRating =
+    fantasyPoints[0] * config.weights[0] +
+    fantasyPoints[1] * config.weights[1] +
+    fantasyPoints[2] * config.weights[2];
+
+  // 2. Calculate performance target price.
+  const targetPrice =
+    config.basePrice +
+    config.performanceMultiplier * performanceRating;
+
+  // 3. Smooth the previous market price.
+  const fundamentalPrice =
+    (1 - config.alpha) * previousPrice +
+    config.alpha * targetPrice;
+
+  // 4. Calculate market demand.
+  const denominator = Math.max(
+    startingSharesOutstanding,
+    config.liquidityFloor
+  );
+
+  const demand = clip(
+    (sharesBought - sharesSold) / denominator,
+    -1,
+    1
+  );
+
+  // 5. Apply market demand.
+  const demandAdjustment = config.lambda * demand;
+
+  const unrestrictedPrice =
+    fundamentalPrice * (1 + demandAdjustment);
+
+  // 6. Calculate permitted price limits in cents.
+  const lowerLimitCents = Math.max(
+    Math.round(config.minPrice * 100),
+    Math.ceil(
+      previousPriceCents *
+      (1 - config.maxWeeklyChange) - 1e-8
+    )
+  );
+
+  const upperLimitCents = Math.min(
+    Math.round(config.maxPrice * 100),
+    Math.floor(
+      previousPriceCents *
+      (1 + config.maxWeeklyChange) + 1e-8
+    )
+  );
+
+  // 7. Round and enforce final stock price.
+  const finalPriceCents = clip(
+    Math.round(unrestrictedPrice * 100),
+    lowerLimitCents,
+    upperLimitCents
+  );
+
+  const percentageChange =
+    100 *
+    (finalPriceCents - previousPriceCents) /
+    previousPriceCents;
+
+  // 8. Return all components for database storage.
+  return {
+    previousPriceCents,
+    performanceRating,
+    targetPrice,
+    fundamentalPrice,
+    sharesBought,
+    sharesSold,
+    startingSharesOutstanding,
+    demand,
+    demandAdjustment,
+    unrestrictedPrice,
+    lowerLimitCents,
+    upperLimitCents,
+    finalPriceCents,
+    percentageChange
+  };
+}
+```
+
+This should be a pure function without dependencies on the database or Cloudflare. That will make it easy to test, simulate and modify.
+
+The reference function assumes a valid configuration and three available performance observations. Codex should implement configuration validation and limited-history handling separately.
+
+# **16. Cloudflare setup and deployment**
+
+## **Step 1: Create the project**
+
+Use the Cloudflare project creation tool to initialize a TypeScript Worker project with frontend assets.
+
+```
+npm create cloudflare@latest fantasy-stock-market
+```
+
+Configure React, Vite, Hono and the required packages.
+
+## **Step 2: Authenticate with Cloudflare**
+
+```
+npx wrangler login
+```
+
+## **Step 3: Create the production database**
+
+```
+npx wrangler d1 create fantasy-stock-market-db
+```
+
+Create a separate staging database as well.
+
+```
+npx wrangler d1 create fantasy-stock-market-staging
+```
+
+## **Step 4: Configure Cloudflare**
+
+Example `wrangler.jsonc`:
+
+```
+```

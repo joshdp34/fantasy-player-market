@@ -1,0 +1,270 @@
+import { describe, expect, it } from 'vitest';
+import reference from '../fixtures/pricing-reference.json';
+import {
+  calculateInitialPrice,
+  calculateRating,
+  calculateWeeklyPrice,
+  DEFAULT_PRICING,
+  median,
+  validatePricingConfig,
+  type PricingConfig,
+} from '../../src/shared/engine/pricing';
+
+const weekly = (
+  overrides: Partial<Parameters<typeof calculateWeeklyPrice>[0]> = {},
+  config: PricingConfig = DEFAULT_PRICING,
+) => calculateWeeklyPrice({ ...reference.input, ...overrides }, config);
+
+describe('pricing reference', () => {
+  it('reproduces every reference intermediate and the exact executable cents', () => {
+    const result = calculateWeeklyPrice(reference.input, reference.config);
+    expect(result.formulaVersion).toBe(reference.formulaVersion);
+    for (const [field, expected] of Object.entries(reference.expected)) {
+      const actual = result[field as keyof typeof reference.expected];
+      if (field.endsWith('Cents')) expect(actual).toBe(expected);
+      else
+        expect(Math.abs(actual - expected)).toBeLessThanOrEqual(
+          reference.comparison.floatingPointAbsoluteTolerance,
+        );
+    }
+    expect(result.fundamentalPrice).toBeCloseTo(62.725, 10);
+    expect(result.config).not.toBe(reference.config);
+    expect(result.config.weights).not.toBe(reference.config.weights);
+  });
+
+  it('does not clamp a negative target or fundamental before final bounds', () => {
+    const result = weekly({ fantasyPointsNewestFirst: [-100, -100, -100] });
+    expect(result.targetPrice).toBe(-290);
+    expect(result.fundamentalPrice).toBe(-27.5);
+    expect(result.unrestrictedPrice).toBe(-28.6);
+    expect(result.finalPriceCents).toBe(5100);
+    expect(result.boundsApplied.weeklyFloor).toBe(true);
+  });
+
+  it('renormalizes short histories without adding zero games', () => {
+    expect(calculateRating([25]).performanceRating).toBe(25);
+    const two = calculateRating([25, 18]);
+    expect(two.performanceRating).toBeCloseTo(22.375, 12);
+    expect(two.effectiveWeights[0]).toBeCloseTo(0.625, 12);
+    expect(two.effectiveWeights[1]).toBeCloseTo(0.375, 12);
+    expect(calculateRating([0]).performanceRating).toBe(0);
+    expect(() => calculateRating([])).toThrow(/positional median/);
+    expect(() => calculateRating([1, 2, 3, 4])).toThrow();
+  });
+
+  it('uses an explicitly supplied fallback with its snapshot provenance', () => {
+    const fallback = {
+      performanceRating: 15,
+      position: 'WR',
+      snapshotId: 'initial-cohort-1',
+    };
+    const result = calculateInitialPrice({
+      fantasyPointsNewestFirst: [],
+      fallback,
+    });
+    expect(result.finalPriceCents).toBe(5500);
+    expect(result.effectiveWeights).toEqual([]);
+    expect(result.fallback).toEqual(fallback);
+    expect(result.fallback).not.toBe(fallback);
+    expect(calculateRating([10], undefined, fallback).fallback).toBeNull();
+  });
+
+  it('calculates odd/even medians without mutating the cohort', () => {
+    const values = [30, -10, 20, 10];
+    expect(median(values)).toBe(15);
+    expect(median([20, 10, 30])).toBe(20);
+    expect(median([-10])).toBe(-10);
+    expect(values).toEqual([30, -10, 20, 10]);
+    expect(() => median([])).toThrow();
+    expect(() => median([NaN])).toThrow();
+  });
+});
+
+describe('price boundaries', () => {
+  it.each([
+    [-100, 500],
+    [0, 1000],
+    [25, 8500],
+    [100, 20000],
+  ])(
+    'initializes rating %s at %s cents without a weekly limit or demand',
+    (rating, cents) => {
+      expect(
+        calculateInitialPrice({ fantasyPointsNewestFirst: [rating] })
+          .finalPriceCents,
+      ).toBe(cents);
+    },
+  );
+
+  it.each([
+    [0, 0, 0],
+    [100, 0, 0.5],
+    [0, 100, -0.5],
+    [10000, 0, 1],
+    [0, 10000, -1],
+  ])(
+    'uses the liquidity floor and clips demand: bought %s sold %s',
+    (sharesBought, sharesSold, demand) => {
+      const result = weekly({
+        startingSharesOutstanding: 0,
+        sharesBought,
+        sharesSold,
+      });
+      expect(result.demandDenominator).toBe(200);
+      expect(result.demand).toBe(demand);
+    },
+  );
+
+  it('uses opening ownership as the denominator', () => {
+    expect(weekly({ sharesBought: 500, sharesSold: 0 }).demand).toBe(1);
+    expect(weekly({ sharesBought: 500, sharesSold: 500 }).demand).toBe(0);
+  });
+
+  it('applies both absolute endpoints', () => {
+    const low = weekly({
+      previousPriceCents: 500,
+      fantasyPointsNewestFirst: [-100],
+    });
+    const high = weekly({
+      previousPriceCents: 20000,
+      fantasyPointsNewestFirst: [1000],
+    });
+    expect(low.finalPriceCents).toBe(500);
+    expect(low.boundsApplied.absoluteFloor).toBe(true);
+    expect(high.finalPriceCents).toBe(20000);
+    expect(high.boundsApplied.absoluteCeiling).toBe(true);
+  });
+
+  it('uses inward cent limits and the reference epsilon at exact boundaries', () => {
+    const low = weekly({
+      previousPriceCents: 601,
+      fantasyPointsNewestFirst: [-1000],
+    });
+    const high = weekly({
+      previousPriceCents: 601,
+      fantasyPointsNewestFirst: [1000],
+    });
+    expect(low.lowerLimitCents).toBe(511);
+    expect(high.upperLimitCents).toBe(691);
+    expect(low.finalPriceCents).toBe(511);
+    expect(high.finalPriceCents).toBe(691);
+    expect(weekly({ previousPriceCents: 600 }).upperLimitCents).toBe(690);
+    expect(weekly({ previousPriceCents: 600 }).lowerLimitCents).toBe(510);
+  });
+
+  it('rounds half cents upward and keeps unrounded intermediates', () => {
+    const config = {
+      ...DEFAULT_PRICING,
+      basePrice: 10.125,
+      performanceMultiplier: 0,
+      alpha: 1,
+      lambda: 0,
+    };
+    const result = weekly({ previousPriceCents: 1000 }, config);
+    expect(result.unrestrictedPrice).toBe(10.125);
+    expect(result.finalPriceCents).toBe(1013);
+    expect(
+      calculateInitialPrice({ fantasyPointsNewestFirst: [0] }, config)
+        .finalPriceCents,
+    ).toBe(1013);
+  });
+
+  it('permits a zero weekly limit', () => {
+    expect(
+      weekly({}, { ...DEFAULT_PRICING, maxWeeklyChange: 0 }).finalPriceCents,
+    ).toBe(6000);
+  });
+
+  it('keeps integer-cent prices within both restrictions across every default starting cent', () => {
+    for (
+      let previousPriceCents = 500;
+      previousPriceCents <= 20000;
+      previousPriceCents++
+    ) {
+      for (const [points, bought, sold] of [
+        [-1000, 0, 10000],
+        [1000, 10000, 0],
+        [20.3, 1, 0],
+      ]) {
+        const result = weekly({
+          previousPriceCents,
+          fantasyPointsNewestFirst: [points!],
+          sharesBought: bought!,
+          sharesSold: sold!,
+          startingSharesOutstanding: 0,
+        });
+        expect(Number.isSafeInteger(result.finalPriceCents)).toBe(true);
+        expect(result.finalPriceCents).toBeGreaterThanOrEqual(
+          Math.max(500, Math.ceil((previousPriceCents * 85) / 100)),
+        );
+        expect(result.finalPriceCents).toBeLessThanOrEqual(
+          Math.min(20000, Math.floor((previousPriceCents * 115) / 100)),
+        );
+      }
+    }
+  });
+});
+
+describe('pricing validation', () => {
+  it.each([
+    { weights: [0.5, 0.3] },
+    { weights: [0.5, 0.3, 0.3] },
+    { weights: [-0.1, 0.5, 0.6] },
+    { weights: [0, 0.5, 0.5] },
+    { weights: [NaN, 0.3, 0.2] },
+    { liquidityFloor: 0 },
+    { liquidityFloor: -1 },
+    { alpha: 1.01 },
+    { alpha: -0.1 },
+    { lambda: -1 },
+    { lambda: 2 },
+    { maxWeeklyChange: 1 },
+    { maxWeeklyChange: -0.01 },
+    { minPrice: 0 },
+    { minPrice: 5.001 },
+    { maxPrice: 4 },
+    { maxPrice: Infinity },
+    { basePrice: -1 },
+    { performanceMultiplier: -1 },
+    { performanceMultiplier: NaN },
+  ])('rejects invalid configuration %j', (override) => {
+    expect(() =>
+      validatePricingConfig({ ...DEFAULT_PRICING, ...override }),
+    ).toThrow();
+  });
+
+  it('accepts weights at the documented tolerance and rejects outside it', () => {
+    expect(() =>
+      validatePricingConfig({
+        ...DEFAULT_PRICING,
+        weights: [0.5, 0.3, 0.20000000001],
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validatePricingConfig({
+        ...DEFAULT_PRICING,
+        weights: [0.5, 0.3, 0.200000001],
+      }),
+    ).toThrow();
+  });
+
+  it.each([
+    { sharesBought: 0.5 },
+    { sharesSold: -1 },
+    { startingSharesOutstanding: NaN },
+    { sharesBought: Number.MAX_SAFE_INTEGER + 1 },
+    { previousPriceCents: 499 },
+    { previousPriceCents: 20001 },
+    { previousPriceCents: 6000.5 },
+    { fantasyPointsNewestFirst: [Infinity] },
+    { fantasyPointsNewestFirst: [NaN] },
+  ])('rejects invalid input %j', (override) => {
+    expect(() => weekly(override)).toThrow();
+  });
+
+  it('rejects finite inputs whose calculations overflow', () => {
+    expect(() =>
+      weekly({ fantasyPointsNewestFirst: [Number.MAX_VALUE] }),
+    ).toThrow(/finite/);
+  });
+});

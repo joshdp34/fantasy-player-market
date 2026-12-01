@@ -1,0 +1,71 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fpm-local",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*"],
+  },
+  "vars": {
+    "ENVIRONMENT": "local",
+    "DEMO_DATA": "true",
+    "AUTH_BYPASS": "false",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "fpm-local",
+      "database_id": "local-fpm-db",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"],
+  },
+  "observability": {
+    "enabled": true,
+  },
+  "env": {
+    "staging": {
+      "name": "fpm-staging",
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "DEMO_DATA": "false",
+        "AUTH_BYPASS": "false",
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "fpm-staging",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "triggers": {
+        "crons": ["*/5 * * * *"],
+      },
+    },
+    "production": {
+      "name": "fpm-production",
+      "vars": {
+        "ENVIRONMENT": "production",
+        "DEMO_DATA": "false",
+        "AUTH_BYPASS": "false",
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "fpm-production",
+          "database_id": "800e81c7-7981-4c36-94ac-51317cbbf167",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "triggers": {
+        "crons": ["*/5 * * * *"],
+      },
+    },
+  },
+}

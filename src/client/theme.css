@@ -1,0 +1,294 @@
+/* Calm sky (light) and Soft slate (dark). Every color in styles.css and
+   participant.css reads these variables. The header switch sets
+   data-theme="dark" on <html>; light is the default. */
+:root {
+  color-scheme: light;
+  --bg: #eef2f6;
+  --text: #283444;
+  --muted: #5d6b7c;
+  --card: #ffffff;
+  --card-strong: #f6f8fb;
+  --panel: #e3eef4;
+  --input: #f8fafc;
+  --border: #dfe6ee;
+  --border-strong: #c6d1dc;
+  --accent: #2f6f8f;
+  --accent-2: #2f6f8f;
+  --gradient: #2f6f8f;
+  --on-accent: #ffffff;
+  --tag: #e3eef4;
+  --highlight: #eaf4f8;
+  --warn: #7a5810;
+  --warn-bg: #fdf3dc;
+  --warn-border: #f3dfb0;
+  --up: #2e8a63;
+  --down: #c0504d;
+  --shadow: 0 1px 2px rgba(40, 52, 68, 0.05);
+  --shadow-lift: 0 12px 28px rgba(40, 52, 68, 0.12);
+  --chart-line: #1f7a7a;
+  --chart-target: #7c6bb5;
+  --chart-grid: #d5dde6;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #1c2028;
+  --text: #d9dee7;
+  --muted: #949cab;
+  --card: #232831;
+  --card-strong: #2a303a;
+  --panel: #2b3442;
+  --input: #1c2028;
+  --border: #2e3440;
+  --border-strong: #3d4552;
+  --accent: #8fb3d9;
+  --accent-2: #8fb3d9;
+  --gradient: #4f79a6;
+  --on-accent: #ffffff;
+  --tag: #2b3442;
+  --highlight: #26303b;
+  --warn: #d9b77a;
+  --warn-bg: #2e2a22;
+  --warn-border: #453c2c;
+  --up: #7fbf9a;
+  --down: #d98b8b;
+  --shadow: none;
+  --shadow-lift: 0 12px 28px rgba(0, 0, 0, 0.35);
+  --chart-line: #6fb7b0;
+  --chart-target: #b3a6dd;
+  --chart-grid: #3a414d;
+}
+body {
+  background: var(--bg);
+  min-height: 100vh;
+}
+
+/* Cards. */
+html .account-card,
+html .work-card,
+html .metric-grid article,
+html .rules-grid article,
+html .market-panel,
+html .competition-link {
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+html .season-card {
+  backdrop-filter: none;
+  box-shadow: var(--shadow-lift);
+}
+
+/* Headings and brand. */
+html .page-section > h1,
+html .participant-heading h1,
+html .hero h1 {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+html .brand {
+  font-weight: 800;
+}
+html .brand-mark {
+  background: var(--gradient);
+  color: var(--on-accent);
+  border-radius: 12px;
+}
+html .hero {
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+html .hero h1 em {
+  color: var(--accent);
+}
+html nav a {
+  color: var(--muted);
+}
+html nav a:hover,
+html nav a.active {
+  color: var(--text);
+  border-color: var(--accent);
+}
+html .competition-nav a.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* Form controls. */
+html .account-card input,
+html .account-card select,
+html .participant input,
+html .participant select,
+html select,
+html input,
+html textarea {
+  background: var(--input);
+  color: var(--text);
+  border-color: var(--border-strong);
+  border-radius: 10px;
+}
+html select option {
+  background: var(--card);
+  color: var(--text);
+}
+html .account-list button,
+html .account-actions button,
+html .participant button:not(.button),
+html .account-card button:not(.button) {
+  background: var(--card-strong);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+}
+html .account-list button:hover:not(:disabled),
+html .account-actions button:hover:not(:disabled),
+html .participant button:not(.button):hover:not(:disabled) {
+  background: var(--panel);
+}
+html .button-light,
+html .button-dark {
+  color: var(--on-accent);
+}
+
+/* Status, metrics and tags. */
+html .status-pill {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+html .metric-grid strong {
+  font-weight: 800;
+}
+html .position-tag {
+  color: var(--accent);
+  border-radius: 999px;
+}
+html .notice,
+html .form-message {
+  border-radius: 0;
+  color: var(--text);
+}
+html thead th {
+  color: var(--muted);
+}
+html .skip-link {
+  background: var(--bg);
+  color: var(--text);
+}
+html :focus-visible {
+  outline-color: var(--accent);
+}
+
+/* Footer links and the privacy and terms pages. */
+html .site-footer {
+  align-items: center;
+}
+html .site-footer .footer-links {
+  display: flex;
+  gap: 16px;
+  width: auto;
+  margin: 0;
+}
+html .site-footer .footer-links a {
+  font-size: 11px;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+html .site-footer .footer-links a:hover {
+  color: var(--text);
+}
+.legal-page {
+  max-width: 720px;
+}
+.legal-page h2 {
+  font-size: 20px;
+  margin: 32px 0 10px;
+}
+.legal-page p,
+.legal-page li {
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--text);
+}
+.legal-page p + p {
+  margin-top: 10px;
+}
+.legal-page ul {
+  margin: 10px 0;
+  padding-left: 22px;
+  list-style: disc;
+}
+.legal-page a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Light and dark switch in the header. */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.theme-toggle:hover {
+  color: var(--text);
+}
+.theme-toggle-track {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.15s;
+}
+.theme-toggle-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+.theme-toggle[aria-checked='true'] .theme-toggle-track {
+  background: var(--gradient);
+}
+.theme-toggle[aria-checked='true'] .theme-toggle-track::after {
+  transform: translateX(18px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle-track,
+  .theme-toggle-track::after {
+    transition: none;
+  }
+}
+@media (max-width: 680px) {
+  .theme-toggle {
+    margin-left: auto;
+  }
+  /* Two even rows of three links on a phone. */
+  html .site-header nav {
+    order: 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0 12px;
+  }
+  html .site-header nav a {
+    padding: 9px 0;
+    text-align: center;
+  }
+}

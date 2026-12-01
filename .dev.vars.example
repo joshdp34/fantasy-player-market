@@ -1,0 +1,16 @@
+# Optional local overrides. Copy to .dev.vars; never commit that file.
+ENVIRONMENT=local
+DEMO_DATA=true
+AUTH_BYPASS=false
+# Google login and Turnstile are disabled until these are configured.
+# See docs/AUTHENTICATION.md for exact callback and first-administrator setup.
+# APP_ORIGIN=http://localhost:5173
+# OAUTH_CLIENT_ID=
+# OAUTH_CLIENT_SECRET=
+# TURNSTILE_SITE_KEY=
+# TURNSTILE_SECRET_KEY=
+# BOOTSTRAP_ADMIN_SUBJECT=
+# Import routes stay disabled until separate random credentials (32+ characters) are set.
+# IMPORT_TOKEN=
+# MANUAL_IMPORT_TOKEN=
+# MANUAL_IMPORT_ACTOR=

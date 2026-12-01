@@ -1,0 +1,236 @@
+Fantasy Player Market implementation plan
+Prepared November 24, 2026
+
+Step 1 documentation completed November 24, 2026. See docs/GAME_RULES.md, docs/PRICING_MODEL.md, docs/DECISIONS.md, docs/DATA_PIPELINE.md, AGENTS.md and tests/fixtures/pricing-reference.json. The user selected weekly rankings within season competitions and a scheduled GitHub Actions R importer. Remaining rule proposals are tracked by their dependent implementation step in docs/DECISIONS.md.
+
+Step 2 scaffold completed November 24, 2026. React routes and the Hono API run through the Cloudflare Vite plugin with local D1. The repository includes pinned packages, binding types, formatting/linting, unit/browser checks, hosted-environment validation and deployment instructions. The local market contains fictional preview data. Authentication, trading and sports imports remain at their later steps. Cron arrays are empty and hosted D1 IDs are unset until the relevant implementation/deployment steps.
+
+Step 3 database completed November 24, 2026. Four migrations create 22 application tables, reconciliation views and integrity triggers. Local D1 tests cover concurrent membership funding, integer-cent constraints, scoped references, immutable histories, ownership snapshots and transactional rollback. The migrations have been applied to the local development database. See docs/DATABASE.md. Authentication and trading endpoints remain at their planned steps.
+
+Step 4 engine completed November 25, 2026. Pure TypeScript functions in src/shared/engine score raw statistics, select eligible observations, rate limited histories, calculate positional medians and produce initial/weekly prices with explanatory intermediates. D10 was accepted by the user: freeze eligible same-position cohorts at initialization, exclude players without history from the median, and block empty cohorts. The reference example produces exactly 6,523 cents. Unit tests include every default starting cent under three price scenarios. See docs/ENGINE.md for caller contracts; source ingestion and publication remain steps 5 and 8.
+
+Step 5 importer completed November 25, 2026. R 4.6.1 and locked nflverse dependencies prepare versioned weekly artifacts; the authenticated Worker stages bounded chunks and atomically completes immutable revisions. Migration 0005 adds import chunks, records and receipts. A real 2025 week 1 artifact was uploaded twice from R through HTTP into disposable D1 with one completed import and 950 statistics revisions. Current 2026 data was inspected. Manual CSV review handles evidence gaps, and unresolved participation blocks required-player history reads. The market shows source timestamps. The GitHub workflow is ready but gated off until a hosted endpoint and secrets are configured. See docs/IMPORTING.md.
+
+Step 6 implementation completed November 25, 2026. Google OIDC uses oauth4webapi with PKCE, nonce/state validation and signed ID tokens. Hashed sessions, CSRF checks, server roles, Turnstile validation and D1 rate limits protect account routes. Join requests require administrator approval; admission grants one starting credit and records approval time for the accepted late-entry ranking rules. Suspended members retain portfolio reads and future valuations; the active-member guard is ready for step 7. Migrations 0006 and 0007 are applied locally. The full check passes 111 unit and 40 D1 integration tests plus the bundle build. All 16 desktop/mobile browser tests pass; account screenshots were inspected. Live Google/Turnstile login remains a deployment rehearsal after credentials are configured. See docs/AUTHENTICATION.md.
+
+Step 7 implementation completed November 25, 2026. Authenticated preview/buy/sell endpoints validate current membership, published prices, deadlines, available cash/shares and purchase limits. The user approved D02 concentration, D11 half-up cost-basis allocation and D09 released-player trading restrictions. Exact arithmetic and a D1 snapshot constraint protect the complete trade/holding/ledger transaction. Scoped retry keys return the original response after closure and reject conflicting payloads. Tests cover competing purchases and sales, duplicate requests, stale prices, cutoff races and injected rollback failures. The full check passes 120 unit and 61 D1 tests plus the build. Migration 0008 is applied locally. See docs/TRADING.md; market lifecycle and settlement remain step 8.
+
+Step 7 browser regression checks also pass: 16 tests across desktop and mobile Chromium.
+
+Step 8 implementation completed November 25, 2026. Market initialization freezes prior-season evidence and the positional-median cohort. Schedule imports apply earlier cutoffs atomically; server trade guards enforce cutoff and freshness timestamps. Fenced leases and bounded checkpoints resume weekly price/portfolio preparation, and administrators review an exact immutable preview before atomic publication. Publication completes the period, freezes next-period ownership and opens only a safe future market; week 18 completes the competition. Accepted D08, D09, D14 and D07 tie rules are implemented. Five-minute Cloudflare jobs prepare previews without publishing. The separate R schedule workflow uses the existing deployment gate. Migrations 0009 and 0010 are applied locally. Validation passes 125 unit tests, 86 D1 tests, 16 browser tests, R mapping/manual-evidence checks and the authenticated R upload round trip. Later focused D1 reruns cover the final input-compaction and importer changes. See docs/SETTLEMENT.md for API review, schedule freshness and recovery procedures. The administrator interface remains step 11, and hosted activation remains the deployment step.
+
+Step 9 implementation completed November 26, 2026. The user approved D07's weekly and four-week baselines, starting-cash first windows, complete-period admission checks and exact return-ratio ties. Authenticated portfolio reads calculate cash, marked holdings, remaining weighted basis, realized/unrealized gains and allocation against one published version. Private trade history uses cursor pagination; snapshot history excludes staged data. Season, weekly and four-week leaderboards use published settlements and return explicit unavailable results for incomplete windows or missing/zero baselines. Completed-period activity reads expose immutable aggregate volume after publication. The account page's existing holdings endpoint uses the same valuation query. Validation passes 133 unit tests, 92 D1 integration tests, type/lint/format checks and the production build, plus 16 desktop/mobile browser tests. No migration is needed. See docs/PORTFOLIOS.md. Participant screens remain step 10.
+
+Purpose
+
+Build the application described in Initial_plan.txt as a repository-based web app hosted on Cloudflare. Use React, TypeScript, Vite, Tailwind CSS, Hono, Workers Static Assets, D1, Cron Triggers, Turnstile, Recharts, Vitest and Playwright. Use GitHub for source control and Wrangler for deployment. Do not use the Sites plugin.
+
+The workspace contains the rule documents, local React/Hono app, competition database, scoring/pricing engine, NFL importer and account admission. No remote Cloudflare resources have been created. The initial plan's empty Wrangler example is now implemented in wrangler.jsonc, with environment setup documented in README.md and docs/DEPLOYMENT.md.
+
+Architecture
+
+The browser loads the React app from Workers Static Assets and calls same-origin /api routes handled by Hono. Only the Worker accesses D1. A scheduled GitHub Actions R job loads nflverse data and sends validated imports to an authenticated Worker endpoint. Cloudflare scheduled handlers manage market processing and settlement readiness. Deploy separate staging and production Workers with separate databases and secrets.
+
+Use the Cloudflare Vite plugin for development in the Workers runtime. Configure SPA navigation and Worker-first routing for /api/*, including authentication callbacks. Unknown API routes must return JSON errors, not the React entry page. Cloudflare documents this routing arrangement and local runtime integration. [1, 2]
+
+Start with one D1 database per environment. Use bounded, resumable jobs and database checkpoints. Consider Cloudflare Queues or Workflows only if measurements show the initial job design needs them. Large source-file archives can use R2 if necessary; the initial requirement is to preserve immutable normalized settlement inputs and source metadata in D1.
+
+Execution order
+
+Each step ends with a demonstrable result. Complete its checks before starting work that depends on it. Keep implementation commits small enough to review by capability.
+
+1. Turn the specification into an executable rule contract
+
+Write docs/GAME_RULES.md and docs/PRICING_MODEL.md. Copy the scoring rules and pricing equations exactly, including limited-history weighting, positional medians, inactive-player treatment, demand bounds and cent rounding. Record the supplied $60.00 to $65.23 example as a test fixture.
+
+Create AGENTS.md with the supplied writing instructions, project commands, and the requirement to obtain approval before changing established game rules or pricing equations. Distinguish requirements from unresolved product choices.
+
+The user accepted weekly rankings within the season competition only and a scheduled R importer in GitHub Actions on November 24, 2026. The source plan's administrator settlement approval remains the initial workflow. Resolve the remaining proposed choices below before implementing their dependent behavior; docs/DECISIONS.md records their status:
+
+- Support season competitions with weekly and trailing-four-week rankings of the same portfolio. Cash and holdings carry across weeks. Do not create standalone weekly competitions or reset balances each week.
+- Accepted November 25: Google login with join codes and administrator membership approval (D03). OAuth alone cannot establish that someone has only one account.
+- Accepted November 25: allow late enrollment with the usual $10,000 starting balance and season eligibility; weekly/four-week rankings require full applicable periods after approval (D04).
+- Measure the 20% purchase limit using the player's post-trade market value divided by total post-trade portfolio value, including cash and any fee. Price appreciation may push existing positions over 20%; sales remain allowed.
+- Keep settings fixed for an open period. Changes take effect at a future period boundary and receive a new configuration version.
+- Require administrator approval to publish a settlement initially. Scheduled jobs prepare it; automatic publication can be enabled later as an explicit setting.
+- Use shared ranks for tied portfolio values, and define return comparisons only for participants with the necessary starting snapshot.
+- Keep a bye out of the performance history, then apply the stated weekly formula using the available history. Define postponement, cancellation, active-but-unused-player treatment and release handling explicitly before live play.
+- Treat missing participation evidence as unresolved. Do not label a missing stats row as an inactive player.
+
+Done when every money-changing operation has written inputs, limits and rounding rules, and unresolved choices are recorded without being silently implemented.
+
+2. Scaffold the project and local Cloudflare environment
+
+Create the app in the current FPM directory. Follow the proposed src/client, src/worker and src/shared layout, with migrations, tests, scripts and docs alongside them. Add React routing, Hono and shared Zod request/response schemas.
+
+Pin compatible package versions with a lockfile. Configure TypeScript, formatting, linting, unit tests, browser tests and production builds. Add a complete wrangler.jsonc with Worker entry point, assets, D1 bindings, compatibility date, environment definitions and scheduled triggers. Generate binding types from the configuration.
+
+Provide local example configuration containing variable names and nonsecret defaults. Exclude real secrets and local database state from version control. Add development-only demo fixtures; fail deployment validation if a production authentication bypass is enabled.
+
+Done when a fresh install starts the React app and Worker locally, /api/health responds, page refreshes work on nested routes, and type checking plus the production build pass.
+
+3. Create database migrations and enforce isolation
+
+Implement the tables in the original plan. Add the structures needed for immutable settings snapshots, versioned statistics, settlement preview rows, job checkpoints and active published price versions. Keep season competition lifecycle and weekly trading-period status separate so final settlement cannot accidentally reopen a completed competition.
+
+Use integer cents for executable prices, cash and cost basis. Keep higher precision for intermediate pricing calculations. Add foreign keys, compound uniqueness constraints and indexes for competition/player/period lookups. Enforce nonnegative cash, nonnegative holdings and positive integer trade quantities.
+
+Scope trade idempotency to participant and competition; store a payload fingerprint and original result. Reserve one published settlement per competition period. Ensure participant, player and period references cannot cross competition boundaries.
+
+Create an initial cash ledger entry exactly once when someone joins. Store starting shares outstanding once at each period boundary, including zero for the initial period. Model current holdings as a projection reconciled against the immutable trade and cash histories.
+
+Done when migrations work on a fresh local D1 database, invalid records fail, duplicate joins cannot create extra cash, and two demo competitions cannot read or mutate each other's private records.
+
+4. Implement the scoring and pricing engine
+
+Build pure TypeScript functions for raw-stat scoring, eligible observation selection, limited-history weighting, positional medians, initial prices and weekly prices. Validate all configuration inputs, including finite numbers, valid ranges and weights summing to one.
+
+Keep the reference function's final cent bounds and rounding order. Do not round fundamental or target calculations prematurely. Return every intermediate value needed to explain a published price.
+
+Add unit tests for the supplied example, negative fantasy points, one or two available games, rookies, byes, confirmed inactive games, zero starting ownership, demand clipping, price floors and ceilings, and weekly limits at cent boundaries. Add invariant tests for permitted final prices.
+
+Done when the example produces 6,523 cents and the engine passes the rule fixtures without any database or Cloudflare dependency.
+
+5. Prove that NFL data can support settlement
+
+Implement the R importer and the Worker import adapter around a versioned sports-data contract. Use nflreadr to load published weekly nflverse summaries and nflfastR for recomputation/analysis when needed. Schedule the R job in GitHub Actions; keep scoring and pricing in the TypeScript Worker. Pin R/package versions and provide manual dispatch for retries. See docs/DATA_PIPELINE.md for the accepted execution boundary and source references.
+
+Inspect current source schemas and sample records before writing mappings. Confirm player IDs, game IDs, explicit regular-season filtering, fumble-loss fields, and all passing/rushing/receiving two-point conversion fields. Use authenticated, bounded uploads and complete-import manifests; an interrupted job must not expose partial settlement data.
+
+Import schedules, player metadata and weekly statistics through validated staging records. Record source URL, retrieval time, checksum, schema version and import outcome. Repeating the same import must not duplicate observations. Store revisions so later corrections do not overwrite inputs used for a completed settlement.
+
+Build an evidence-based participation resolver using available nflverse sources. nflverse documents that its participation dataset from 2023 onward arrives after the postseason, so it cannot alone establish current-week participation. Verify whether other current nflverse feeds provide sufficient evidence; otherwise require an audited administrator CSV/status entry before live settlement. A new provider would require a separate decision. [3]
+
+Provide CSV validation with row-level errors and a preview before import. Include explicit participation status and game-final status in the manual fallback where the automatic feeds cannot supply them.
+
+Display source timestamps in the app. nflverse's documented player-stat update schedule does not justify a promise of live scoring. Tuesday settlement must remain conditional on data readiness, and later corrections must not rewrite published prices. [3]
+
+Done when one historical week can be imported twice with identical results, malformed files are rejected, and incomplete or ambiguous data blocks settlement with an actionable explanation.
+
+6. Add authentication and competition membership
+
+Implement the selected OAuth/OIDC provider through a maintained Worker-compatible library. Validate state and provider tokens, use PKCE where supported, and restrict callback URLs. Store opaque sessions using hashed tokens with expiry and revocation; send secure HttpOnly cookies with an appropriate SameSite policy.
+
+Protect state-changing requests against CSRF and enforce roles in the Worker. Bootstrap the first administrator through an explicit setup procedure. Add competition invitations/join codes, membership approval and suspension. Verify Turnstile tokens server-side on registration or join flows and apply rate limits to sensitive endpoints.
+
+Done when login, logout and session expiry work, a normal participant cannot invoke administrator endpoints, and users cannot access another participant's private portfolio or another competition's restricted data.
+
+7. Build the trading engine before expanding the interface
+
+Implement preview, buy and sell endpoints. Preview returns the executable price version, total cost or proceeds, resulting holdings, remaining cash and rule violations. Execution repeats validation against current database state.
+
+In a single atomic database operation, validate membership, eligibility, market state, server-side deadline, price version, quantity, cash, available shares and purchase limits. Update holdings and cost basis, append the trade and cash ledger entry, and record the idempotent result.
+
+D1 batch() provides rollback when a statement fails. A guarded UPDATE that affects zero rows is not automatically a failure. Prototype a database constraint/trigger or equivalent assertion that aborts the entire batch when any business precondition fails. Prove this in the Workers/D1 test runtime before relying on it. [4]
+
+Test parallel purchases spending the same cash, parallel sales of the same shares, duplicate requests, conflicting payloads under one idempotency key, stale prices, cutoff races and injected failures between writes. Replaying a successful request returns its original result even after the market closes.
+
+Define deterministic weighted-average cost allocation on partial sales and remove residual cost basis on the final sale. Reconcile the ledger against cash and trade quantities against holdings.
+
+Done when simultaneous requests cannot overspend or oversell, failed trades change nothing, and retries create exactly one trade.
+
+8. Implement the market lifecycle and weekly settlement
+
+Create explicit permitted transitions for DRAFT, OPEN, LOCKED, SETTLING, PAUSED and COMPLETED. Derive each cutoff from the earliest scheduled game in the relevant NFL week. Store UTC timestamps and display local times. Enforce the deadline on every trade; Cron is not the sole cutoff mechanism.
+
+Refresh schedules more frequently near the cutoff and handle schedule changes explicitly. Never move an already-enforced cutoff later without an audited policy decision. Cron Triggers use UTC, so any local opening schedule needs daylight-saving-aware conversion. [5]
+
+Implement resumable settlement stages:
+
+a. Claim a run using a database-backed lease and verify the period is locked.
+b. Require final games and complete participation/statistics evidence.
+c. Freeze the configuration, source revisions and closed-period demand totals.
+d. Calculate staged prices with full explanations.
+e. Calculate staged portfolio snapshots and rankings against those prices.
+f. Present the exact preview version for administrator approval.
+g. Atomically publish the version and finalize the period using a conditional update that rejects competing publishers.
+h. Create the next period and its opening ownership snapshot, or complete the competition after its final settlement.
+
+All displayed prices and standings must read from a consistent published version. A crash halfway through preparation leaves the previous version visible. Approval must refer to the exact frozen preview; changed inputs require a new preview. Do not reopen when the next deadline has already passed.
+
+Add checks for repeated jobs, interrupted batches, expired leases, delayed games, missing data and two administrators publishing concurrently.
+
+Done when a complete simulated week settles once, interrupted processing resumes safely, and reruns cannot create a second price change or duplicate period.
+
+9. Build portfolio queries and rankings
+
+Implement portfolio valuation, weighted-average realized/unrealized gains, allocation, trading history and snapshot history. Keep cash plus marked holdings equal to the displayed total.
+
+Calculate season, weekly and trailing-four-week standings from published snapshots of the same season portfolio, with documented baselines. A participant without a complete comparison window must not receive a fabricated return. Weekly rankings never reset cash or holdings.
+
+Expose aggregate demand and volume only for closed periods. Do not leak current-period purchases through market filters, player details, shares-outstanding displays or API responses.
+
+Done when hand-calculated fixtures match API results and every screen uses the same published prices and ranking baseline.
+
+10. Build the participant interface
+
+Create a responsive application shell and the landing/login flow, competition selection, dashboard, market browser, player detail, portfolio, leaderboard and rules pages.
+
+Add the specified market filters and sorting. Show price history, performance targets and the reasons for each published price change. Build a trade preview and confirmation flow that handles stale prices and duplicate submissions. Refresh cash and holdings after a successful trade.
+
+Include market status, server-supplied cutoff, source freshness, empty states and recoverable errors. Clearly distinguish virtual cash from money. Give charts accessible text summaries, support keyboard navigation and test mobile layouts. Build the rules calculator from the same pure pricing module used by the backend.
+
+Done when a participant can join, research a player, preview and execute a trade, inspect the resulting portfolio, and follow a settlement through the browser.
+
+11. Build the administrator interface
+
+Add competition creation, future-period settings, player eligibility, member management, imports, CSV fallback, market controls, settlement preview/publication, exports and audit review. Record who changed each administrative setting and why manual data corrections were made.
+
+Expose job errors and freshness gaps with retry actions. Keep all authorization on the server. A pause/resume action must still respect the trading deadline. Disabling a held player needs an explicit sale/valuation policy; the interface must not strand holdings accidentally.
+
+Done when an administrator can run an entire historical competition through the interface, and ordinary members cannot perform the same operations through direct API calls.
+
+12. Simulate a season and test failure recovery
+
+Replay multiple historical weeks with ordinary trading and concentrated-demand strategies. Include buy/sell cycling, coordinated purchases and low-ownership stocks. Report how much returns arise from performance versus demand; any proposed formula adjustment requires approval before implementation.
+
+Run the meaningful Vitest and D1 integration checks plus Playwright journeys for joining, trading, settlement and administration. Test competition isolation, unauthorized requests, import outages and recovery after partial settlement work.
+
+Measure a full player pool of about 250 athletes and a documented participant load. Benchmark import sizes, settlement duration, database reads/writes and concurrent trade latency. Chunk work according to the chosen Cloudflare plan's actual limits; do not assume a single large batch solves all runtime limits. [6]
+
+Done when cash/holdings reconcile after replay, no partial settlement becomes visible, abuse simulations are reviewed, and a measured deployment capacity target is documented.
+
+13. Deploy staging and complete an operating rehearsal
+
+Create staging resources when implementation reaches this step. Configure D1, OAuth credentials, Turnstile, Worker secrets and a staging URL through the normal Cloudflare toolchain. Apply migrations and seed staging-only fixtures.
+
+Set up GitHub checks for type checking, linting, tests and production build. Deploy staging after those checks. Exercise real OAuth callbacks, asset routing, Cloudflare Cron, scheduled GitHub Actions R imports and a full settlement in Cloudflare. Keep import credentials separate by environment and detect delayed or failed jobs.
+
+Add structured logs with request/job IDs, health checks and alerts for failed imports or overdue settlements. Exclude session tokens and secrets from logs. Prepare data export/recovery procedures and rehearse restoration into a separate database. Document application rollback separately from database rollback; a Worker rollback does not reverse data migrations.
+
+Done when the deployed staging app completes a full competition cycle and its recovery procedure has been tested.
+
+14. Launch the first production competition
+
+Configure production with its own database and secrets, attach the selected domain, apply reviewed migrations and verify the deployment. Import the chosen season, validate the roughly 250-player pool and initialize prices from history available before the competition start.
+
+Create the competition in DRAFT and verify rules, membership policy, starting cash, initial prices and the first deadline. Complete a smoke test using controlled accounts, then open enrollment and trading under the agreed schedule. Keep manual settlement approval enabled for the initial pilot.
+
+Deliver README setup instructions, database and API documentation, deployment instructions, and an administrator runbook covering late data, paused markets and recovery.
+
+Done when real users can authenticate and trade within the rules, the first approved settlement publishes consistent prices and standings, and the administrator can operate the next period without database edits.
+
+Inputs needed during implementation
+
+Local development can start without cloud credentials. Before provider integration or deployment, obtain the chosen identity provider configuration, Cloudflare account access, domain preference, initial administrator identity, competition season, membership policy and expected participant count. Review the proposed rule choices in step 1 before building their dependent behavior. Never place secrets in this plan or source control.
+
+Milestones
+
+A. Local foundation: steps 1-4.
+B. Working market backend: steps 5-9, including repeatable settlement.
+C. Playable browser application: steps 10-11.
+D. Rehearsed release: steps 12-13.
+E. Production pilot: step 14.
+
+Keep additional sports, dividends, short selling, margin and optional manipulation controls outside the first release unless explicitly requested. The data model and provider interface allow later additions.
+
+Technical references checked November 24, 2026
+
+[1] Cloudflare Vite plugin: https://developers.cloudflare.com/workers/vite-plugin/
+[2] Static Assets Worker routing: https://developers.cloudflare.com/workers/static-assets/routing/worker-script/
+[3] nflverse data availability: https://nflreadr.nflverse.com/articles/nflverse_data_schedule.html
+[4] D1 batch API: https://developers.cloudflare.com/d1/worker-api/d1-database/
+[5] Cron Triggers: https://developers.cloudflare.com/workers/configuration/cron-triggers/
+[6] D1 limits: https://developers.cloudflare.com/d1/platform/limits/
+
+The nflverse player-stat release page was inspected, but its asset list did not load in the research response. Exact filenames and column mappings remain a step 5 validation task: https://github.com/nflverse/nflverse-data/releases/tag/stats_player
