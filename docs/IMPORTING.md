@@ -66,13 +66,13 @@ A reviewed `NO_GAME` row records the player as unattached (`FA`). If the player 
 
 `.github/workflows/nflverse-import.yml` runs at 10:17 UTC Monday through Friday, with Tuesday retries at 13:37 and 16:37 UTC. It refreshes the two most recent started regular-season weeks so later corrections are collected. Manual dispatch accepts a specific season/week and defaults to preview-only execution. The job restores the R lockfile, checks mappings and keeps manifests, normalized chunks and previews for 30 days.
 
-Configure repository variable `FPM_IMPORT_URL`, secret `FPM_IMPORT_TOKEN`, and variable `FPM_IMPORT_ENABLED=true` when a hosted endpoint is ready. Optional `FPM_SEASON` fixes the season; otherwise nflreadr selects it. Keep the manual credential out of the scheduled job. The schedule gate defaults off, and no GitHub workflow or hosted Worker has been activated in this workspace.
+Configure repository variable `FPM_IMPORT_URL`, secret `FPM_IMPORT_TOKEN`, and variable `FPM_IMPORT_ENABLED=true` when a hosted endpoint is ready. Optional `FPM_SEASON` fixes the season; otherwise nflreadr selects it. Keep the manual credential out of the scheduled job. The gate defaults off. It was turned on for the schedule workflow on December 1, 2026.
 
 GitHub schedules can run late or be dropped under load. Settlement must inspect real coverage and evidence instead of trusting the scheduled time. [GitHub scheduled-workflow behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 ## Verification commands
 
-The separate `.github/workflows/nflverse-schedule.yml` checks every 15 minutes behind `FPM_IMPORT_ENABLED`. Set `FPM_SEASON` for that job. It fetches the season calendar every six hours, increasing to 15 minutes near kickoff, and uses `/api/imports/schedule`. Its successful retrieval time is separate from upstream freshness. See docs/SETTLEMENT.md.
+The separate `.github/workflows/nflverse-schedule.yml` checks every 15 minutes behind `FPM_IMPORT_ENABLED`. It asks `/api/imports/schedule/due` first and starts R only when a refresh is due, with packages cached by renv.lock. Its manual `run_r` option runs the R steps regardless; the script still uploads only when due. It runs from the public repository joshdp34/fantasy-player-market. `nflverse-import.yml` is disabled there because both workflows share the gate; enable it separately with `gh workflow enable nflverse-import.yml`. GitHub disables scheduled workflows in a public repository after 60 days without activity. Set `FPM_SEASON` for that job. It fetches the season calendar every six hours, increasing to 15 minutes near kickoff, and uses `/api/imports/schedule`. Its successful retrieval time is separate from upstream freshness. See docs/SETTLEMENT.md.
 
 `npm test` includes schema validation and content-ID checks. `npm run test:db` tests the real historical fixture, interrupted uploads, credential scope, manual approval, concurrent retries, atomic rollback and immutable correction replay in disposable D1 instances. `npm run test:r` checks the R mappings, timezone conversion and CSV errors.
 

@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
+    inputs:
+      run_r:
+        description: 'Install R and run the script even if no refresh is due (the script still skips the upload)'
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -38,16 +43,16 @@ jobs:
           echo "Schedule refresh due: $due"
           echo "due=$due" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.check.outputs.due == 'true'
+        if: steps.check.outputs.due == 'true' || inputs.run_r
         with:
           persist-credentials: false
       - uses: r-lib/actions/setup-r@v2
-        if: steps.check.outputs.due == 'true'
+        if: steps.check.outputs.due == 'true' || inputs.run_r
         with:
           r-version: '4.6.1'
           use-public-rspm: true
       - uses: actions/cache@v4
-        if: steps.check.outputs.due == 'true'
+        if: steps.check.outputs.due == 'true' || inputs.run_r
         with:
           # renv links packages from its cache, so both directories are kept.
           path: |
@@ -55,10 +60,10 @@ jobs:
             ~/.cache/R/renv
           key: r-${{ runner.os }}-24.04-4.6.1-${{ hashFiles('renv.lock', 'scripts/setup-r.R') }}
       - name: Restore locked R dependencies
-        if: steps.check.outputs.due == 'true'
+        if: steps.check.outputs.due == 'true' || inputs.run_r
         run: Rscript --vanilla scripts/setup-r.R
       - name: Refresh the schedule
-        if: steps.check.outputs.due == 'true'
+        if: steps.check.outputs.due == 'true' || inputs.run_r
         env:
           FPM_IMPORT_TOKEN: ${{ secrets.FPM_IMPORT_TOKEN }}
         run: Rscript --vanilla scripts/import-schedule.R
