@@ -4,7 +4,7 @@ Status: specification extracted from Initial_plan.txt, November 24, 2026. Formul
 
 ## Units and inputs
 
-Store cash, executed share prices and holding cost basis as integer cents. In the pricing model, P, T and F are dollar amounts; convert previousPriceCents to dollars by dividing by 100. Quantities and demand inputs are nonnegative integers. Fantasy points and intermediate prices can be fractional or negative. Only the final executable price is restricted to $5 through $200.
+Store cash, executed share prices and holding cost basis as integer cents. In the pricing model, P, T and F are dollar amounts; convert previousPriceCents to dollars by dividing by 100. Quantities and demand inputs are nonnegative integers. Fantasy points and intermediate prices can be fractional or negative. Only the final executable price is restricted: at least $5, with no maximum under accepted D34 (the original rules capped it at $200).
 
 Order fantasy-point observations newest first. Every observation records its player, game, participation evidence and source revision. Select them using GAME_RULES.md before calling the pure pricing function. Confirmed inactivity and confirmed active-but-unused participation receive zero under accepted D09. Missing observations never become zeros.
 
@@ -20,7 +20,7 @@ Order fantasy-point observations newest first. Every observation records its pla
 | liquidityFloor | Minimum demand denominator in shares | 200 |
 | maxWeeklyChange | Fractional weekly price bound | 0.15 |
 | minPrice | Absolute dollar floor | 5 |
-| maxPrice | Absolute dollar ceiling | 200 |
+| maxPrice | Absolute dollar ceiling, or none | None (D34); 200 in the original rules |
 
 All numeric inputs must be finite. Weights must be nonnegative, have a positive applicable sum, and sum to one within a documented numerical tolerance. The liquidity floor must be positive. Require a positive minimum price and a maximum at least as large. The allowed administrator ranges for nondefault parameters are D15; do not enable arbitrary settings before validating them. The previous executable price must already be valid under the period's applicable bounds.
 
@@ -72,7 +72,7 @@ The reference pricing function assumes three observations; the engine takes the 
 
 ## Initial prices
 
-P0 = clip(10 + 3 * R0, 5, 200), where clip(x, a, b) = min(b, max(a, x)).
+P0 = max(5, 10 + 3 * R0). With a maximum M, P0 = clip(10 + 3 * R0, 5, M), where clip(x, a, b) = min(b, max(a, x)); the original rules used M = 200.
 
 Use the most recent eligible regular-season history available before competition start. If the competition starts before the season, use the previous regular season. Round the final bounded price to cents. The 15% weekly bound does not apply to initialization, because no preceding competition price exists.
 
@@ -93,7 +93,7 @@ The original unguarded division by O is superseded by the bounded, liquidity-flo
 
 With defaults, the combined unrestricted equation is P_star = [0.75 * P + 0.25 * (10 + 3 * R)] * (1 + 0.20 * D).
 
-In dollar notation, bounds are max(5, 0.85 * P) and min(200, 1.15 * P). Do not clamp T or F independently, and do not round them before computing P_star.
+In dollar notation, bounds are max(5, 0.85 * P) and 1.15 * P, or min(M, 1.15 * P) with a maximum M. Do not clamp T or F independently, and do not round them before computing P_star.
 
 ## Live prices (fpm-v2)
 
@@ -108,7 +108,7 @@ Settlement under `fpm-v2` sets P_close to the live price at the week's final net
 Follow the supplied TypeScript reference's cent-bound procedure exactly:
 
 - lowerLimitCents = max(round(minPrice * 100), ceil(previousPriceCents * (1 - maxWeeklyChange) - 1e-8)).
-- upperLimitCents = min(round(maxPrice * 100), floor(previousPriceCents * (1 + maxWeeklyChange) + 1e-8)).
+- upperLimitCents = floor(previousPriceCents * (1 + maxWeeklyChange) + 1e-8), and no more than round(maxPrice * 100) when there is a maximum.
 - finalPriceCents = clip(round(P_star * 100), lowerLimitCents, upperLimitCents).
 - percentageChange = 100 * (finalPriceCents - previousPriceCents) / previousPriceCents.
 

@@ -293,8 +293,7 @@ function Rules() {
           <h2>Prices change weekly</h2>
           <p>
             Recent half-PPR performance and net market demand determine the next
-            price. Prices stay between $5 and $200, with a maximum weekly move
-            of 15%.
+            price. Prices never fall below $5, and they move at most 15% a week.
           </p>
         </article>
         <article>

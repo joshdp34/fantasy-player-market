@@ -5,6 +5,7 @@ import {
 import {
   calculateWeeklyPrice,
   FORMULA_VERSIONS,
+  storedUpperLimitCents,
   type FormulaVersion,
 } from '../../shared/engine/pricing';
 import { medianEntryPrice } from '../../shared/engine/entry';
@@ -294,7 +295,7 @@ export async function calculateSettlement(
         demandAdjustment: 0,
         unrestrictedPrice: entry.medianCents / 100,
         lowerLimitCents: Math.round(state.settings.pricing.minPrice * 100),
-        upperLimitCents: Math.round(state.settings.pricing.maxPrice * 100),
+        upperLimitCents: storedUpperLimitCents(state.settings.pricing),
         finalPriceCents: entry.finalPriceCents,
         percentageChange: null,
       };

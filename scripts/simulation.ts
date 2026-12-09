@@ -14,6 +14,7 @@ import {
   tradeStatements,
 } from '../src/worker/trading/repository';
 import { evaluateTrade } from '../src/worker/trading/rules';
+import { createMembership } from '../src/worker/db/members';
 
 export interface PlanPlayer {
   playerId: string;
@@ -119,6 +120,53 @@ export function planChanges(
         Number(a.delta > 0) - Number(b.delta > 0) ||
         a.playerId.localeCompare(b.playerId),
     );
+}
+
+/**
+ * Adds every simulated user who is not yet a member of an active competition,
+ * for example a second league's competition. Each membership takes the D18
+ * starting-cash quote through createMembership and writes the same audit
+ * entry as a join. Withdrawn memberships are left alone. Returns the number
+ * of users added.
+ */
+export async function joinSimulatedUsers(
+  db: D1Database,
+  competitionId: string,
+  log: (message: string) => void = () => {},
+) {
+  const competition = await db
+    .prepare(
+      "SELECT 1 AS ok FROM competitions WHERE id=? AND status='ACTIVE' AND ends_at>CAST(unixepoch('subsec')*1000 AS INTEGER)",
+    )
+    .bind(competitionId)
+    .first();
+  if (!competition) throw new Error('The competition is not active.');
+  const { results } = await db
+    .prepare(
+      `SELECT u.id FROM users u WHERE u.is_sim=1
+      AND NOT EXISTS(SELECT 1 FROM competition_members m WHERE m.competition_id=? AND m.user_id=u.id) ORDER BY u.id`,
+    )
+    .bind(competitionId)
+    .all<{ id: string }>();
+  if (!results.length)
+    throw new Error(
+      'Every simulated user is already a member, or none exist. Seed them first; see docs/SIMULATION.md.',
+    );
+  for (const [index, { id: userId }] of results.entries()) {
+    const member = await createMembership(db, { competitionId, userId });
+    const auditId = `membership-join:${member.id}`;
+    await db
+      .prepare(
+        `INSERT INTO audit_logs(id,competition_id,actor_user_id,action,reason,details_json)
+        SELECT ?,?,?,'MEMBERSHIP_JOINED','Simulated user joined (D29)',json_object('startingCashCents',?)
+        WHERE NOT EXISTS(SELECT 1 FROM audit_logs WHERE id=?)`,
+      )
+      .bind(auditId, competitionId, userId, member.starting_cash_cents, auditId)
+      .run();
+    if ((index + 1) % 25 === 0)
+      log(`Joined ${index + 1} of ${results.length}.`);
+  }
+  return results.length;
 }
 
 export interface SimulationOptions {

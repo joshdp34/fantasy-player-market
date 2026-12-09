@@ -3,7 +3,10 @@ import {
   type Position,
 } from '../../shared/engine/initialization';
 import type { GameHistoryEntry } from '../../shared/engine/history';
-import type { PricingConfig } from '../../shared/engine/pricing';
+import {
+  storedUpperLimitCents,
+  type PricingConfig,
+} from '../../shared/engine/pricing';
 import type { ScoringConfig } from '../../shared/engine/scoring';
 import { AuthError } from '../auth/security';
 import { readStoredJson, writeParts } from '../db/parts';
@@ -127,7 +130,11 @@ export async function prepareInitialization(
     liquidityFloor: Number(settings.liquidity_parameter),
     maxWeeklyChange: Number(settings.maximum_weekly_change),
     minPrice: Number(settings.minimum_price_cents) / 100,
-    maxPrice: Number(settings.maximum_price_cents) / 100,
+    // NULL is no maximum (D34).
+    maxPrice:
+      settings.maximum_price_cents === null
+        ? null
+        : Number(settings.maximum_price_cents) / 100,
   };
   const scoring = JSON.parse(
     String(settings.fantasy_scoring_json),
@@ -422,7 +429,7 @@ export async function publishInitialization(
           competitionId,
           version,
           Math.round(result.snapshot.pricing.minPrice * 100),
-          Math.round(result.snapshot.pricing.maxPrice * 100),
+          storedUpperLimitCents(result.snapshot.pricing),
           JSON.stringify(group),
         ),
     ),

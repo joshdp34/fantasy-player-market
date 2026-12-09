@@ -18,7 +18,7 @@ The user limited administrator settings to D18 starting cash on November 26, 202
 
 New memberships are quoted from the new version at once. Existing members keep their starting cash. Market periods keep the settings version they froze, so a change never reprices an open or settled period. Opening the next season uses the active version, whose pricing values are unchanged. Changing settings on a draft invalidates an existing initialization preview; prepare a new one.
 
-The settings screen accepts the percentile as a percent with up to two decimals (12.5 is 1,250 basis points) and shows the pricing and trading limits read-only.
+The settings screen accepts the percentile as a percent with up to two decimals (12.5 is 1,250 basis points) and shows the pricing and trading limits read-only. A version with no maximum price (D34) says so.
 
 ## Draft player pool
 

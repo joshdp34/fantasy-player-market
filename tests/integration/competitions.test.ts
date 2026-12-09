@@ -93,7 +93,7 @@ it('creates one draft NFL competition per season with default pricing', async ()
       fallbackCents: 1000000,
       basePriceCents: 1000,
       minimumPriceCents: 500,
-      maximumPriceCents: 20000,
+      maximumPriceCents: null, // D34
       maximumShares: 50,
       formulaVersion: 'fpm-v2',
     }),

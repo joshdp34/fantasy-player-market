@@ -21,7 +21,7 @@ On November 26, 2026, the user accepted a continuous competition open to anyone 
 | Maximum shares in one athlete per participant | 50 |
 | Maximum concentration at purchase | 20% |
 | Minimum share price | $5.00 |
-| Maximum share price | $200.00 |
+| Maximum share price | None (D34); $200.00 before December 2026 |
 | Maximum weekly price change | 15% in either direction |
 | Transaction fee | 0% |
 | Dividends | Disabled |

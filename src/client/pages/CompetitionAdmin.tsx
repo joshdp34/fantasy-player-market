@@ -185,7 +185,8 @@ interface SettingsVersion {
   formulaVersion: string;
   basePriceCents: number;
   minimumPriceCents: number;
-  maximumPriceCents: number;
+  /** Null is no maximum (D34). */
+  maximumPriceCents: number | null;
   maximumWeeklyChange: number;
   maximumShares: number;
   maximumConcentration: number;
@@ -339,13 +340,14 @@ export function CompetitionSettings({
           </form>
           <h3>Pricing and trading rules</h3>
           <p>
-            These follow the standard rules and cannot be edited here. Price
-            range {dollars(active.minimumPriceCents)} to{' '}
-            {dollars(active.maximumPriceCents)}, weekly change up to{' '}
-            {Math.round(active.maximumWeeklyChange * 100)}%, at most{' '}
-            {active.maximumShares} shares per player, and no position above{' '}
-            {Math.round(active.maximumConcentration * 100)}% of a portfolio.
-            Formula {active.formulaVersion}.
+            These follow the standard rules and cannot be edited here.{' '}
+            {active.maximumPriceCents === null
+              ? `Minimum price ${dollars(active.minimumPriceCents)} with no maximum`
+              : `Price range ${dollars(active.minimumPriceCents)} to ${dollars(active.maximumPriceCents)}`}
+            , weekly change up to {Math.round(active.maximumWeeklyChange * 100)}
+            %, at most {active.maximumShares} shares per player, and no position
+            above {Math.round(active.maximumConcentration * 100)}% of a
+            portfolio. Formula {active.formulaVersion}.
           </p>
           <h3>Version history</h3>
           <ul className="account-list" aria-label="Settings versions">

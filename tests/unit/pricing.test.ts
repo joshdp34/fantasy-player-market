@@ -5,6 +5,7 @@ import {
   calculateRating,
   calculateWeeklyPrice,
   DEFAULT_PRICING,
+  storedUpperLimitCents,
   livePriceCents,
   liveTradeAmount,
   median,
@@ -82,12 +83,16 @@ describe('pricing reference', () => {
   });
 });
 
+// Before D34 the default had a $200 maximum. A settings version can still
+// carry one, and published periods replay with theirs.
+const CAPPED: PricingConfig = { ...DEFAULT_PRICING, maxPrice: 200 };
+
 describe('price boundaries', () => {
   it.each([
     [-100, 500],
     [0, 1000],
     [25, 8500],
-    [100, 20000],
+    [100, 31000],
   ])(
     'initializes rating %s at %s cents without a weekly limit or demand',
     (rating, cents) => {
@@ -97,6 +102,34 @@ describe('price boundaries', () => {
       ).toBe(cents);
     },
   );
+
+  it('caps an initial price only when the settings have a maximum', () => {
+    const capped = calculateInitialPrice(
+      { fantasyPointsNewestFirst: [100] },
+      CAPPED,
+    );
+    expect(capped.finalPriceCents).toBe(20000);
+    expect(capped.absoluteCeilingApplied).toBe(true);
+    expect(
+      calculateInitialPrice({ fantasyPointsNewestFirst: [100] })
+        .absoluteCeilingApplied,
+    ).toBe(false);
+  });
+
+  it('lets a price pass $200 by the weekly limit when there is no maximum (D34)', () => {
+    const result = weekly({
+      previousPriceCents: 20000,
+      fantasyPointsNewestFirst: [1000],
+    });
+    expect(result.finalPriceCents).toBe(23000);
+    expect(result.upperLimitCents).toBe(23000);
+    expect(result.boundsApplied.absoluteCeiling).toBe(false);
+    expect(result.boundsApplied.weeklyCeiling).toBe(true);
+    expect(storedUpperLimitCents(DEFAULT_PRICING)).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(storedUpperLimitCents(CAPPED)).toBe(20000);
+  });
 
   it.each([
     [0, 0, 0],
@@ -127,10 +160,13 @@ describe('price boundaries', () => {
       previousPriceCents: 500,
       fantasyPointsNewestFirst: [-100],
     });
-    const high = weekly({
-      previousPriceCents: 20000,
-      fantasyPointsNewestFirst: [1000],
-    });
+    const high = weekly(
+      {
+        previousPriceCents: 20000,
+        fantasyPointsNewestFirst: [1000],
+      },
+      CAPPED,
+    );
     expect(low.finalPriceCents).toBe(500);
     expect(low.boundsApplied.absoluteFloor).toBe(true);
     expect(high.finalPriceCents).toBe(20000);
@@ -188,13 +224,16 @@ describe('price boundaries', () => {
         [1000, 10000, 0],
         [20.3, 1, 0],
       ]) {
-        const result = weekly({
-          previousPriceCents,
-          fantasyPointsNewestFirst: [points!],
-          sharesBought: bought!,
-          sharesSold: sold!,
-          startingSharesOutstanding: 0,
-        });
+        const result = weekly(
+          {
+            previousPriceCents,
+            fantasyPointsNewestFirst: [points!],
+            sharesBought: bought!,
+            sharesSold: sold!,
+            startingSharesOutstanding: 0,
+          },
+          CAPPED,
+        );
         expect(Number.isSafeInteger(result.finalPriceCents)).toBe(true);
         expect(result.finalPriceCents).toBeGreaterThanOrEqual(
           Math.max(500, Math.ceil((previousPriceCents * 85) / 100)),
@@ -256,12 +295,16 @@ describe('pricing validation', () => {
     { startingSharesOutstanding: NaN },
     { sharesBought: Number.MAX_SAFE_INTEGER + 1 },
     { previousPriceCents: 499 },
-    { previousPriceCents: 20001 },
     { previousPriceCents: 6000.5 },
     { fantasyPointsNewestFirst: [Infinity] },
     { fantasyPointsNewestFirst: [NaN] },
   ])('rejects invalid input %j', (override) => {
     expect(() => weekly(override)).toThrow();
+  });
+
+  it('rejects a previous price above a maximum when there is one', () => {
+    expect(() => weekly({ previousPriceCents: 20001 }, CAPPED)).toThrow();
+    expect(() => weekly({ previousPriceCents: 20001 })).not.toThrow();
   });
 
   it('rejects finite inputs whose calculations overflow', () => {
@@ -286,8 +329,12 @@ describe('live prices (D32)', () => {
     expect(livePriceCents(market(-400))).toBe(8500);
     // Opening ownership above the liquidity floor slows the movement.
     expect(livePriceCents(market(100, 1000))).toBe(10200);
+    expect(
+      livePriceCents({ ...market(1000), openingPriceCents: 19000 }, CAPPED),
+    ).toBe(20000);
+    // D34: without a maximum only the weekly limit applies.
     expect(livePriceCents({ ...market(1000), openingPriceCents: 19000 })).toBe(
-      20000,
+      21850,
     );
   });
 

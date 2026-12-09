@@ -369,6 +369,12 @@ The user accepted a fourth on December 9, 2026, during phase 6:
 
 10. Games that never became final. Once a season is over, a regular-season game with no final result counts as not played: no observation for anyone, as a postponed or canceled game. A season is over when the importer reads it more than a day after its last scheduled game. Eight 2024–25 games, in weeks 1, 3, 6 and 11, never became final in hoopR's release files and would otherwise block their players' history. During a season such a game stays unresolved.
 
+## D34: No maximum share price
+
+Accepted by the user on December 9, 2026, for the NFL and men's college basketball. Share prices have no maximum. The $5 minimum, the 15% weekly limit and every other pricing rule stay as they are, so a price can still rise at most 15% a week.
+
+Migration 0024 lets a settings version store no maximum (`maximum_price_cents` NULL) and makes that the default. Each draft or active competition gets a new settings version without the cap. Under the settings-version rule, a period that is already open settles with the $200 cap it opened with, and the cap is gone from the next period on. Published prices and their replays keep the cap they used. A price of $200 can reach $230 the next week.
+
 ## Step 1 status
 
 Rule documentation and the reference fixture are complete. D01 and D16 record the user's answers. Remaining proposals are identified at their dependent build steps; they have not been silently approved. No new rule decision is needed to scaffold the app in step 2.

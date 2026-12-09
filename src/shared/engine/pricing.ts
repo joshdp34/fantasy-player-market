@@ -19,7 +19,8 @@ export interface PricingConfig {
   readonly liquidityFloor: number;
   readonly maxWeeklyChange: number;
   readonly minPrice: number;
-  readonly maxPrice: number;
+  /** Dollars, or null for no maximum (D34). */
+  readonly maxPrice: number | null;
 }
 
 export const DEFAULT_PRICING: PricingConfig = Object.freeze({
@@ -31,7 +32,8 @@ export const DEFAULT_PRICING: PricingConfig = Object.freeze({
   liquidityFloor: 200,
   maxWeeklyChange: 0.15,
   minPrice: 5,
-  maxPrice: 200,
+  // D34: no maximum share price.
+  maxPrice: null,
 });
 
 /** Weights are newest first; their count is the rating window. */
@@ -100,10 +102,26 @@ export function validatePricingConfig(config: PricingConfig): void {
     'maxWeeklyChange must be at least zero and less than one',
   );
   requireCondition(
-    priceCents(config.minPrice, 'minPrice') <=
-      priceCents(config.maxPrice, 'maxPrice'),
+    priceCents(config.minPrice, 'minPrice') <= maxPriceCents(config),
     'Absolute price bounds are reversed',
   );
+}
+
+/** The absolute ceiling in cents; Infinity when there is none (D34). */
+function maxPriceCents(config: PricingConfig): number {
+  return config.maxPrice === null
+    ? Infinity
+    : priceCents(config.maxPrice, 'maxPrice');
+}
+
+/**
+ * The upper limit stored with an initial or entry price. market_prices needs
+ * an integer, so no maximum is stored as the largest safe integer.
+ */
+export function storedUpperLimitCents(config: PricingConfig): number {
+  return config.maxPrice === null
+    ? Number.MAX_SAFE_INTEGER
+    : priceCents(config.maxPrice, 'maxPrice');
 }
 
 // A fallback's cohort is calculated outside the numerical rating function.
@@ -200,7 +218,11 @@ export function calculateInitialPrice(
     config.basePrice + config.performanceMultiplier * rating.performanceRating,
     'targetPrice',
   );
-  const boundedPrice = clip(targetPrice, config.minPrice, config.maxPrice);
+  const boundedPrice = clip(
+    targetPrice,
+    config.minPrice,
+    config.maxPrice ?? Infinity,
+  );
   const finalPriceCents = Math.round(boundedPrice * 100);
   return {
     formulaVersion: FORMULA_VERSION,
@@ -210,7 +232,8 @@ export function calculateInitialPrice(
     boundedPrice,
     finalPriceCents,
     absoluteFloorApplied: targetPrice < config.minPrice,
-    absoluteCeilingApplied: targetPrice > config.maxPrice,
+    absoluteCeilingApplied:
+      config.maxPrice !== null && targetPrice > config.maxPrice,
   };
 }
 
@@ -251,7 +274,7 @@ export function calculateWeeklyPrice(
   }))
     shareCount(value, name);
   const absoluteLower = priceCents(config.minPrice, 'minPrice');
-  const absoluteUpper = priceCents(config.maxPrice, 'maxPrice');
+  const absoluteUpper = maxPriceCents(config);
   requireCondition(
     previousPriceCents >= absoluteLower && previousPriceCents <= absoluteUpper,
     'Previous price is outside the applicable absolute bounds',
@@ -356,7 +379,7 @@ function weeklyLimits(openingPriceCents: number, config: PricingConfig) {
     Math.ceil(openingPriceCents * (1 - config.maxWeeklyChange) - 1e-8),
   );
   const upper = Math.min(
-    priceCents(config.maxPrice, 'maxPrice'),
+    maxPriceCents(config),
     Math.floor(openingPriceCents * (1 + config.maxWeeklyChange) + 1e-8),
   );
   requireCondition(lower <= upper, 'Executable cent bounds are reversed');

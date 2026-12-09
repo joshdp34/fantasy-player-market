@@ -40,6 +40,8 @@ All application tables use SQLite STRICT typing. Executable amounts are integer 
 
 `0023_team_names.sql` adds `team_names`, the display name and abbreviation for each league's team ID. The basketball schedule import fills it, and the market and player reads join it. It is a display projection: settlement, trading and import evidence never read it, and a team without a row is shown by its code.
 
+`0024_no_maximum_price.sql` rebuilds `competition_settings` so `maximum_price_cents` can be NULL, which means no maximum share price (D34), and makes NULL the default. Existing rows keep their values and the table's four triggers are recreated unchanged. It then adds a settings version without the maximum for each draft or active competition, makes it active and writes a `SETTINGS_CHANGED` audit entry. Initial and entry prices store the largest safe integer as `upper_limit_cents` when there is no maximum.
+
 ## Competition boundaries
 
 Step 9 uses existing tables for portfolio valuation and rankings; it adds no migration. Private reads include membership scope in the same statement as balances/history, and current valuation pins every holding to the competition's active published version. Ranking queries select published snapshots only and apply the accepted D07 baselines in exact integer arithmetic. See docs/PORTFOLIOS.md.

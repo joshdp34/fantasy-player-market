@@ -188,10 +188,12 @@ export function PriceCalculator({
             </p>
             <p>
               Round to cents and apply the {pricing.maxWeeklyChange * 100}%
-              weekly limit and {money(pricing.minPrice * 100)}–
-              {money(pricing.maxPrice * 100)} absolute bounds. Intermediate
-              values above are displayed rounded; the calculation keeps full
-              precision.
+              weekly limit and{' '}
+              {pricing.maxPrice === null
+                ? `the ${money(pricing.minPrice * 100)} minimum price`
+                : `${money(pricing.minPrice * 100)}–${money(pricing.maxPrice * 100)} absolute bounds`}
+              . Intermediate values above are displayed rounded; the calculation
+              keeps full precision.
             </p>
           </div>
         </details>

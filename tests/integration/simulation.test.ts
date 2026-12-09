@@ -6,6 +6,7 @@ import { fillPendingOrders, placeOrder } from '../../src/worker/trading/orders';
 import type { AuthSession } from '../../src/worker/auth/security';
 import {
   generator,
+  joinSimulatedUsers,
   planChanges,
   planTargets,
   runSimulation,
@@ -214,4 +215,29 @@ it('refuses a paused market or an expired schedule', async () => {
     /paused/,
   );
   expect(await count('SELECT COUNT(*) n FROM trades')).toBe(0);
+});
+
+it('adds simulated users who are not yet members, once', async () => {
+  await f.run(
+    "INSERT INTO users(id,email,display_name,username,oauth_provider,oauth_subject,is_sim) VALUES('sim-100','sim-100@sim.invalid','sim-100','sim_100','sim','sim-100',1)",
+  );
+  expect(await joinSimulatedUsers(f.db, 'a')).toBe(1);
+  expect(
+    await f.first(
+      "SELECT m.starting_cash_cents AS cash,a.action FROM competition_members m JOIN audit_logs a ON a.id='membership-join:'||m.id WHERE m.competition_id='a' AND m.user_id='sim-100'",
+    ),
+  ).toEqual({ cash: 1000000, action: 'MEMBERSHIP_JOINED' });
+  // Everyone is a member now, and a real account is never added.
+  await expect(joinSimulatedUsers(f.db, 'a')).rejects.toThrow(
+    /already a member/,
+  );
+  expect(
+    await count(
+      "SELECT COUNT(*) n FROM competition_members m JOIN users u ON u.id=m.user_id AND u.is_sim=0 WHERE m.competition_id='a'",
+    ),
+  ).toBe(1);
+  // The new member trades with the others.
+  const result = await runSimulation(f.db, { competitionId: 'a' });
+  expect(result.users).toBe(sims.length + 1);
+  expect(await reconciled()).toBe(0);
 });

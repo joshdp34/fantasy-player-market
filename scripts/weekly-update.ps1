@@ -216,12 +216,8 @@ foreach ($r in $uploaded) {
      moves more than 15%, the top ten standings look right, and no player's
      price looks wrong.
   5. Publish: enter a reason and confirm twice. $opens
-"@
-  if ($r.Key -eq 'NFL') {
-    Write-Host @"
   6. Optional: double-click "Simulated trades.cmd" so the simulated users
      rebalance for week $($week + 1).
 "@
-  }
 }
 if ($skipped) { exit 1 }

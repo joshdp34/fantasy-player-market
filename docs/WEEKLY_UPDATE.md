@@ -27,4 +27,4 @@ Running it again for the same data uploads the same import ID, so a repeated or 
 1. Open the competition's market administration page (`/admin/<competition>/market`) and prepare the weekly preview under Weekly settlement.
 2. Check that no price moves more than 15%, the top ten standings look right, and no price looks wrong.
 3. Publish with a reason and two confirmations. Publication is final. NFL publication is allowed from Tuesday, Chicago time; basketball publication is allowed as soon as the import is complete. The next week then opens and queued orders fill.
-4. For the NFL, optionally double-click `Simulated trades.cmd` so the simulated users rebalance; see docs/SIMULATION.md.
+4. Optionally double-click `Simulated trades.cmd` so the simulated users rebalance in each competition; see docs/SIMULATION.md.
