@@ -7,6 +7,7 @@ import { DataFreshness } from './components/DataFreshness';
 import { Account } from './pages/Account';
 import { Competitions } from './pages/Competitions';
 import { PriceCalculator } from './components/PriceCalculator';
+import { PriceTicker } from './components/PriceTicker';
 import { ThemeToggle } from './components/ThemeToggle';
 import { Privacy, Terms } from './pages/Legal';
 import './participant.css';
@@ -41,6 +42,7 @@ export function App() {
         </nav>
         <ThemeToggle />
       </header>
+      <PriceTicker />
       <main id="main" tabIndex={-1}>
         <Routes>
           <Route path="/" element={<Overview />} />

@@ -6,9 +6,9 @@ Status: step 1 rule contract, November 24, 2026. Requirements below come from In
 
 Fantasy Player Market is a sports analytics competition using virtual money. Participants buy shares from a virtual exchange and sell shares back to it. A trade does not require another participant as a counterparty. There is no entry fee, wagering or real-money payout.
 
-The first release covers NFL quarterbacks, running backs, wide receivers and tight ends, with approximately 250 eligible players. Multiple participants can own the same athlete. The liquidity parameter in the pricing model does not limit the supply of shares.
+The first release covers NFL quarterbacks, running backs, wide receivers and tight ends, with approximately 250 eligible players. D33 adds men's college basketball as a separate competition; see "Men's college basketball" below. Multiple participants can own the same athlete. The liquidity parameter in the pricing model does not limit the supply of shares.
 
-Each competition has its own membership, cash balances, holdings, prices and demand history. Future sports must fit the data model, but they are outside this release. The user selected weekly rankings inside a season competition: cash and holdings carry across weeks, with no standalone weekly competition or weekly reset. See accepted decision D01.
+Each competition has its own membership, cash balances, holdings, prices and demand history. Each sport has its own competitions (D20). The user selected weekly rankings inside a season competition: cash and holdings carry across weeks, with no standalone weekly competition or weekly reset. See accepted decision D01.
 
 On November 26, 2026, the user accepted a continuous competition open to anyone (D17 and D19). Starting cash is now a percentile of existing portfolio values (D18). Each sport has its own portfolio (D20), and new players open at their position's median price (D21). The main rules in D17 through D22 are accepted; DECISIONS.md marks which implementation details are still proposals. D17's continuous season rollover, D18's percentile funding, D19's open sign-up with usernames and D21's new-player and position-change rules are implemented.
 
@@ -41,7 +41,7 @@ Require one account per participant. D03 accepts Google login. D19 lets any sign
 
 ## Published prices
 
-All trades execute at the current published price for the requested competition and athlete. Prices remain fixed throughout an open trading period. A preview is informational and does not reserve shares, cash or a price.
+Under formula `fpm-v1`, trades execute at the current published price, which stays fixed throughout an open trading period. Under `fpm-v2` (accepted D32), each trade moves its player's price until the week's cutoff, and each share executes at the live price it meets. A preview is informational and does not reserve shares, cash or a price; a confirmed `fpm-v2` trade carries the previewed amount as its limit.
 
 The pricing model in PRICING_MODEL.md defines initial prices and weekly updates. An execution request carries a price-version identifier. If that version is stale, reject it and require a fresh preview; do not silently execute at a different price.
 
@@ -129,9 +129,29 @@ Provide overall-value, weekly-return and trailing-four-week-return rankings for 
 
 ## Information visibility
 
-Publish aggregate demand only after a trading period closes. Current-period aggregate buys, sells and ownership must not leak through API fields or market filters. A participant can always see their own trades and holdings. Show source timestamps and label data that has not yet been settled.
+Publish aggregate demand only after a trading period closes. Current-period aggregate buys, sells and ownership must not leak through API fields or market filters. Under D32 the live price itself moves with net demand; the share counts behind it stay private. A participant can always see their own trades and holdings. Show source timestamps and label data that has not yet been settled.
 
 The rules page explains the scoring formula, price restrictions, trade restrictions and settlement example. Its calculator uses the same pricing module as the backend. Prices and other screenshots in Initial_plan.txt are illustrative, not seed records.
+
+## Men's college basketball
+
+Accepted D33 adds an NCAAM competition. It uses the rules above, with these differences.
+
+The pool covers Division I players with at least five games in the current season and an average of 15 or more minutes in those games. Players who reach that later join through D21 additions at their position's median price. Positions are guard (G), forward (F) and center (C). ESPN's PG and SG map to G and SF and PF to F; a player with no mapped position goes to review.
+
+Fantasy points use the Yahoo formula in PRICING_MODEL.md, and a rating uses the five most recent observations instead of three.
+
+A week scores regular-season games that tip from Monday through Sunday in America/Chicago. Trading closes at the week's first timed regular-season tip-off. Postponed, canceled and untimed games do not set the cutoff. Members place D28 orders while the week is locked. Publication does not wait for Tuesday: once every game of the week is final and imported, the administrator can publish, and the next week opens at once. The competition covers the regular season only. Its final week is the last week with a regular-season game, and conference tournaments and later games produce no market period and no observations.
+
+| Situation | Treatment |
+| --- | --- |
+| Box score row with minutes played | Score the row's statistics |
+| `did_not_play`, or zero minutes with all statistics zero | Add a zero-point observation (D33 item 7) |
+| Zero minutes with a nonzero statistic | Score the row's statistics (D33 item 9) |
+| No row in the team's final box score | Add no observation (D33 item 8) |
+| Postponed or canceled game | Add no observation |
+| Game never final after the season is over | Add no observation (D33 item 10) |
+| Game not final during the season | Block settlement until resolved |
 
 ## Step 1 acceptance
 

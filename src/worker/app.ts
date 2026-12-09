@@ -103,17 +103,26 @@ app.route('/api/admin', settlementRoutes);
 app.route('/api/admin', competitionAdminRoutes);
 app.route('/api/admin', adminMembershipRoutes);
 
+/** The newest complete weekly import for a league (NFL unless `league` names another). */
 app.get('/api/data-status', async (c) => {
+  const league = c.req.query('league') ?? 'NFL';
+  if (league !== 'NFL' && league !== 'NCAAM')
+    return c.json(
+      { error: { code: 'INVALID_INPUT', message: 'Unknown league.' } },
+      400,
+    );
   const row = await c.env.DB.prepare(
     `SELECT i.retrieved_at,i.completed_at,i.manifest_json,r.issues_json
     FROM data_imports i JOIN import_receipts r ON r.import_id=i.id
-    WHERE i.status='COMPLETE' ORDER BY i.completed_at DESC,i.id DESC LIMIT 1`,
-  ).first<{
-    retrieved_at: number;
-    completed_at: number;
-    manifest_json: string;
-    issues_json: string;
-  }>();
+    WHERE i.status='COMPLETE' AND i.schema_version=? ORDER BY i.completed_at DESC,i.id DESC LIMIT 1`,
+  )
+    .bind(league === 'NFL' ? 'fpm-nflverse-v1' : 'fpm-hoopr-v1')
+    .first<{
+      retrieved_at: number;
+      completed_at: number;
+      manifest_json: string;
+      issues_json: string;
+    }>();
   if (!row) return c.json({ latest: null });
   const manifest = JSON.parse(row.manifest_json);
   return c.json({

@@ -4,10 +4,10 @@ import { afterEach, expect, it } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { unstable_splitSqlQuery } from 'wrangler';
 import {
-  partStatements,
   readParts,
   readStoredJson,
   splitParts,
+  writeParts,
 } from '../../src/worker/db/parts';
 
 let close: (() => Promise<void>) | undefined;
@@ -64,12 +64,27 @@ it('splits values without separating a surrogate pair', () => {
 it('stores immutable parts and rejects an incomplete value', async () => {
   const { db } = await database();
   const value = JSON.stringify({ text: 'é'.repeat(900_000) });
-  const stored = partStatements(db, 'SETTLEMENT_RESULT', 'run-1', value);
+  const stored = {
+    ref: await writeParts(db, 'SETTLEMENT_RESULT', 'run-1', value),
+  };
   expect(stored.ref).toEqual({ parts: 3 });
-  await db.batch(stored.statements);
+  // A retry that rewrites the same owner's parts changes nothing.
+  await writeParts(db, 'SETTLEMENT_RESULT', 'run-1', value);
   expect(await readParts(db, 'SETTLEMENT_RESULT', 'run-1', stored.ref)).toBe(
     value,
   );
+  // A reference can name parts kept under another owner ID.
+  expect(
+    await readParts(db, 'SETTLEMENT_RESULT', 'unrelated', {
+      ...stored.ref,
+      owner: 'run-1',
+    }),
+  ).toBe(value);
+  // Values above one batch's byte limit are written in several batches.
+  const large = 'x'.repeat(4_400_001);
+  const ref = await writeParts(db, 'SETTLEMENT_RESULT', 'run-2', large);
+  expect(ref).toEqual({ parts: 12 });
+  expect(await readParts(db, 'SETTLEMENT_RESULT', 'run-2', ref)).toBe(large);
   expect(
     await readStoredJson(
       db,

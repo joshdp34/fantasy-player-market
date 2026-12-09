@@ -3,6 +3,23 @@ import type { ScoredObservation } from '../../shared/engine/history';
 import type { RawStats, ScoringConfig } from '../../shared/engine/scoring';
 import type { rankPortfolios, valuePortfolio } from '../../shared/portfolio';
 export type { TradePreview } from '../../shared/trading-contract';
+import { NFL, sportForLeague, type SportDefinition } from '../../shared/sports';
+
+/** A season as people say it: NCAAM seasons are numbered by the year they
+ * end, so 2026 is 2025-26. */
+export function seasonLabel(league: string | undefined, season: number) {
+  return league === 'NCAAM'
+    ? `${season - 1}-${String(season).slice(2)}`
+    : String(season);
+}
+/** A competition's sport. Responses without a league are NFL. */
+export function sportOf(league?: string | null): SportDefinition {
+  try {
+    return league ? sportForLeague(league) : NFL;
+  } catch {
+    return NFL;
+  }
+}
 
 export interface Session {
   user: { id: string; name: string; role: string } | null;
@@ -11,6 +28,8 @@ export interface Session {
 export interface Membership {
   id: string;
   name: string;
+  league?: string;
+  sport?: string;
   season: number;
   status: string;
   competition_status: string;
@@ -31,19 +50,36 @@ export interface Explanation {
   fallback?: { performanceRating: number; position: string } | null;
   boundsApplied?: Record<string, boolean>;
 }
+export interface RecentGame {
+  points: number;
+  /** The game's start, an ISO UTC time. */
+  kickoffAt: string | null;
+}
+/** A player's team as people know it: the stored name, else the code. */
+export const teamLabel = (p: {
+  team: string | null;
+  teamName?: string | null;
+}) => p.teamName ?? p.team ?? 'No team';
 export interface Player {
   playerId: string;
   name: string;
   position: string;
   team: string | null;
+  /** The team's display name when one is stored (basketball team IDs). */
+  teamName?: string | null;
   playerStatus: string;
   buyEnabled: number;
   sellEnabled: number;
+  /** The current price: live under fpm-v2 (D32), otherwise the published one. */
   priceCents: number;
+  /** The period's published opening price. */
+  openingPriceCents?: number;
   rating: number;
   targetDollars: number;
   changePercent: number | null;
   recentPoints: number | null;
+  /** Points in each game the current price used, newest first. */
+  recentGames?: RecentGame[];
   closedDemand: number | null;
   closedVolume: number | null;
   openingShares: number | null;
@@ -51,6 +87,11 @@ export interface Player {
 }
 export interface Market {
   competitionId: string;
+  /** NFL or NCAAM (D33); absent in responses from before D33. */
+  league?: string;
+  sport?: string;
+  /** The last regular-season week; the competition completes after it. */
+  finalWeek?: number;
   priceVersionId: string;
   periodId: string;
   publishedAt: number;
@@ -64,6 +105,7 @@ export interface Market {
   memberStatus: string;
   pricing: PricingConfig;
   scoring: ScoringConfig;
+  formulaVersion?: string;
   prices: Player[];
 }
 export interface PlayerDetail {
@@ -76,13 +118,23 @@ export interface PlayerDetail {
     publishedAt: number;
     explanation: Explanation;
   }[];
-  observations: { observation: ScoredObservation; stats: RawStats | null }[];
-  game: {
+  league?: string;
+  teamName?: string | null;
+  /** Basketball rows also carry minutes, which are not scored. */
+  observations: {
+    observation: ScoredObservation;
+    stats: (RawStats & { minutes?: number | null }) | null;
+  }[];
+  /** The team's games in the current week, earliest first. */
+  games: {
     homeTeam: string;
     awayTeam: string;
+    homeName?: string;
+    awayName?: string;
     kickoffAt: string | null;
     status: string;
-  } | null;
+    kind?: string;
+  }[];
 }
 export type Portfolio = ReturnType<typeof valuePortfolio> & {
   competitionId: string;

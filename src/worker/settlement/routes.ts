@@ -128,10 +128,13 @@ settlementRoutes.post(
     const input = await body(
       c.req.raw,
       z.strictObject({
-        week: z.number().int().min(1).max(18),
+        // The required weeks depend on the league (D24, D33); preparation
+        // checks the exact set.
+        week: z.number().int().min(1).max(30),
         historyImportIds: z
           .array(z.string().regex(/^[a-f0-9]{64}$/))
-          .length(18),
+          .min(1)
+          .max(60),
         noHistory: z
           .array(
             z.strictObject({
@@ -205,9 +208,12 @@ settlementRoutes.post(
     );
     // D28: orders placed while the week was locked fill at the new prices.
     // A failure here leaves them pending for the next market job.
-    const orders = await fillPendingOrders(c.env.DB, competitionId).catch(
-      () => null,
-    );
+    const orders = await fillPendingOrders(
+      c.env.DB,
+      competitionId,
+      Date.now(),
+      100,
+    ).catch(() => null);
     return c.json({ ...published, orders });
   },
 );

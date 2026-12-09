@@ -197,7 +197,8 @@ export async function cancelOrder(
 }
 
 /**
- * Fills pending orders once a later week is open, oldest first. Each fill is
+ * Fills pending orders once a later week is open: real members first, then
+ * simulated users (D31), oldest first within each group. Each fill is
  * one atomic trade at the open week's prices. An order that cannot fill in
  * full fills the largest quantity that passes every check, or is rejected.
  */
@@ -205,6 +206,8 @@ export async function fillPendingOrders(
   db: D1Database,
   competitionId: string,
   now = Date.now(),
+  // Each order takes about two queries; a paid Worker run allows 1,000.
+  limit = 300,
 ) {
   const period = await db
     .prepare(
@@ -223,10 +226,11 @@ export async function fillPendingOrders(
     return outcome;
   const { results } = await db
     .prepare(
-      `SELECT * FROM pending_orders WHERE competition_id=? AND status='PENDING' AND placed_period_id<>?
-      ORDER BY created_at,id LIMIT 500`,
+      `SELECT o.* FROM pending_orders o JOIN users u ON u.id=o.user_id
+      WHERE o.competition_id=? AND o.status='PENDING' AND o.placed_period_id<>?
+      ORDER BY u.is_sim,o.created_at,o.id LIMIT ?`,
     )
-    .bind(competitionId, period.id)
+    .bind(competitionId, period.id, limit)
     .all<OrderRow>();
   for (const order of results) {
     const result = await fillOrder(db, order, now);

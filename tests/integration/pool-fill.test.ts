@@ -8,8 +8,11 @@ beforeEach(async () => {
   f = await tradingDatabase();
   await f.run("UPDATE users SET role='admin' WHERE id='alice'");
   // D27 allows one NFL competition per season; keep the helper's two
-  // isolation competitions out of the way of the creation route.
-  await f.run("UPDATE competitions SET league='TEST' WHERE id IN ('a','b')");
+  // isolation competitions out of the way of the creation route by moving
+  // them to the basketball league, which has no players here. The league is
+  // fixed once a competition exists, so this fixture lifts that guard.
+  await f.run('DROP TRIGGER competition_league_fixed');
+  await f.run("UPDATE competitions SET league='NCAAM' WHERE id IN ('a','b')");
   await f.run(
     `INSERT INTO players(id,external_player_id,display_name,position,status) VALUES
     ('nflverse:wr1','wr1','Last Year Receiver','WR','ACTIVE'),
@@ -122,6 +125,7 @@ it('fills a draft pool with eligible players who played last season', async () =
   // Week 18 of 2025 has no complete import yet.
   expect(await (await call(`competitions/${id}/pool/eligible`)).json()).toEqual(
     {
+      league: 'NFL',
       historySeason: 2025,
       missingWeeks: [18],
       candidates: [
@@ -131,6 +135,7 @@ it('fills a draft pool with eligible players who played last season', async () =
           position: 'WR',
           team: null,
           games: 1,
+          averageMinutes: null,
           lastWeek: 3,
         },
       ],
@@ -193,6 +198,7 @@ it('proposes players who played this season once the market is initialized', asy
         position: 'WR',
         team: null,
         games: 1,
+        averageMinutes: null,
         lastWeek: 2,
       },
     ],

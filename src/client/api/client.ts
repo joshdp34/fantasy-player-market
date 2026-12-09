@@ -11,8 +11,11 @@ export async function fetchDemoMarket(signal: AbortSignal) {
   return demoMarketResponseSchema.parse(await response.json());
 }
 
-export async function fetchDataStatus(signal: AbortSignal) {
-  const response = await fetch('/api/data-status', { signal });
-  if (!response.ok) throw new Error('NFL data status unavailable');
+export async function fetchDataStatus(signal: AbortSignal, league = 'NFL') {
+  const response = await fetch(
+    league === 'NFL' ? '/api/data-status' : `/api/data-status?league=${league}`,
+    { signal },
+  );
+  if (!response.ok) throw new Error('Data status unavailable');
   return dataStatusSchema.parse(await response.json());
 }

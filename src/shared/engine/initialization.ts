@@ -19,7 +19,8 @@ import {
 } from './scoring';
 import { identifier, requireCondition, timestamp } from './validation';
 
-export type Position = 'QB' | 'RB' | 'WR' | 'TE';
+/** A position of the competition's sport (src/shared/sports.ts). */
+export type Position = string;
 
 export interface InitializationPlayer {
   readonly playerId: string;
@@ -54,7 +55,8 @@ export function initializeMarket(
   identifier(input.snapshotId, 'snapshotId');
   timestamp(input.asOf, 'asOf');
   validatePricingConfig(pricing);
-  validateScoring(scoring);
+  // The scoring snapshot identifies the sport and so its positions.
+  const sport = validateScoring(scoring);
   requireCondition(
     input.eligiblePlayers.length > 0,
     'Initialization requires an eligible player pool',
@@ -69,13 +71,14 @@ export function initializeMarket(
       );
       seen.add(player.playerId);
       requireCondition(
-        ['QB', 'RB', 'WR', 'TE'].includes(player.position),
+        sport.positions.includes(player.position),
         `Unsupported position for ${player.playerId}`,
       );
       const observations = selectObservations(
         player.history,
         { playerId: player.playerId, seasons: input.seasons, asOf: input.asOf },
         scoring,
+        pricing.weights.length,
       );
       const historyRating =
         observations.length > 0

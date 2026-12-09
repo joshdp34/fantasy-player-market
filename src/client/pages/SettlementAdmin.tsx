@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, dollars } from '../api/request';
+import { seasonLabel, sportOf } from '../api/participant';
 
 const chicago = (value: number) =>
   new Intl.DateTimeFormat('en-US', {
@@ -108,6 +109,11 @@ interface InitializationInputs {
     initialized: boolean;
   };
   historySeason: number;
+  league?: string;
+  finalWeek?: number;
+  /** Previous regular-season weeks initialization needs, or null until that
+   * season's schedule is stored (NCAAM). */
+  historyWeeks?: number | null;
   pool: PoolPlayer[];
   imports: {
     id: string;
@@ -267,7 +273,9 @@ export function InitializationAdmin({
     Array.from({ length: weeks }, (_, i) => i + 1).filter(
       (w) => !used.some((i) => i.season === forSeason && i.week === w),
     );
-  const missingPrevious = missing(previous, 18),
+  const sport = sportOf(inputs?.league),
+    previousWeeks = inputs?.historyWeeks ?? (sport.league === 'NFL' ? 18 : 0);
+  const missingPrevious = missing(previous, previousWeeks),
     currentWeeks = Math.max(week - 1, 0),
     missingCurrent = missing(season, currentWeeks),
     missingWeeks = [...missingPrevious, ...missingCurrent];
@@ -282,6 +290,7 @@ export function InitializationAdmin({
     !inputs.competition.initialized &&
     inputs.pool.length > 0 &&
     missingWeeks.length === 0 &&
+    previousWeeks > 0 &&
     week > 0;
   return (
     <section className="account-card" aria-labelledby="initialization-title">
@@ -294,10 +303,13 @@ export function InitializationAdmin({
       {inputs && (
         <>
           <p>
-            Opening prices come from each player's three newest regular-season
-            games in {previous}
+            Opening prices come from each player's{' '}
+            {['one', 'two', 'three', 'four', 'five'][
+              sport.weights.length - 1
+            ] ?? sport.weights.length}{' '}
+            newest regular-season games in {seasonLabel(sport.league, previous)}
             {currentWeeks > 0
-              ? ` and ${season} weeks 1 to ${currentWeeks}`
+              ? ` and ${seasonLabel(sport.league, season)} weeks 1 to ${currentWeeks}`
               : ''}
             . Players without history start at their position's median rating.
           </p>
@@ -308,7 +320,7 @@ export function InitializationAdmin({
           <p>
             {inputs.pool.length === 0
               ? 'The competition has no eligible players yet.'
-              : ['QB', 'RB', 'WR', 'TE']
+              : sport.positions
                   .map(
                     (position) =>
                       `${inputs.pool.filter((p) => p.position === position).length} ${position}`,
@@ -317,14 +329,17 @@ export function InitializationAdmin({
           </p>
           <h3>History</h3>
           <p>
-            {previous}: {18 - missingPrevious.length} of 18 weeks imported.
+            {previousWeeks === 0
+              ? `Upload the ${seasonLabel(sport.league, previous)} schedule so its regular-season weeks are known.`
+              : `${seasonLabel(sport.league, previous)}: ${previousWeeks - missingPrevious.length} of ${previousWeeks} weeks imported.`}
             {missingPrevious.length > 0 &&
               ` Missing weeks: ${missingPrevious.join(', ')}.`}
           </p>
           {currentWeeks > 0 && (
             <p>
-              {season}: {currentWeeks - missingCurrent.length} of {currentWeeks}{' '}
-              weeks before the opening week imported.
+              {seasonLabel(sport.league, season)}:{' '}
+              {currentWeeks - missingCurrent.length} of {currentWeeks} weeks
+              before the opening week imported.
               {missingCurrent.length > 0 &&
                 ` Missing weeks: ${missingCurrent.join(', ')}.`}
             </p>
@@ -624,7 +639,7 @@ export function SettlementAdmin({
   const prepare = () =>
     panel.act(async () => {
       let result: { id: string; status: string } | null = null;
-      // Each request writes at most two chunks.
+      // Each request stages batches for up to about 10 seconds.
       for (let attempt = 0; attempt < 100; attempt++) {
         result = await api<{ id: string; status: string }>(
           `${base}/prepare`,
@@ -736,7 +751,7 @@ export function SettlementAdmin({
             Publication opens {chicago(review.result.notBefore)}.{' '}
             {review.result.next
               ? `Week ${review.result.next.week} trading would close ${chicago(review.result.next.cutoff)}.`
-              : 'This is week 18. Publishing ends the regular season.'}
+              : 'This is the last regular-season week. Publishing ends the regular season.'}
           </p>
           {review.result.additions.length > 0 && (
             <p>

@@ -2,12 +2,22 @@ import {
   selectObservations,
   rateObservations,
 } from '../../shared/engine/history';
-import { calculateWeeklyPrice } from '../../shared/engine/pricing';
+import {
+  calculateWeeklyPrice,
+  FORMULA_VERSIONS,
+  type FormulaVersion,
+} from '../../shared/engine/pricing';
 import { medianEntryPrice } from '../../shared/engine/entry';
-import { readImportHistory } from '../imports/service';
 import { AuthError } from '../auth/security';
 import type { MarketState } from './inputs';
-import { followingTuesday, weekSchedule } from './schedule';
+import { publicationTime, weekSchedule } from './schedule';
+import {
+  externalIds,
+  internalId,
+  positionsFor,
+  readWeekImport,
+  type WeekImport,
+} from './league';
 
 type WeightedObservation = ReturnType<
   typeof rateObservations
@@ -51,7 +61,7 @@ export async function calculateSettlement(
     );
   if (
     state.priceStatus !== 'PUBLISHED' ||
-    state.settings.formulaVersion !== 'fpm-v1'
+    !FORMULA_VERSIONS.includes(state.settings.formulaVersion)
   )
     throw new AuthError(
       409,
@@ -77,13 +87,14 @@ export async function calculateSettlement(
     state.initial.snapshot.eligiblePool.map((p) => p.playerId),
   );
   const pool = state.pool;
+  const poolIds = new Set(pool.map((p) => p.playerId));
   if (
-    [...initialIds].some((id) => !pool.some((p) => p.playerId === id)) ||
+    [...initialIds].some((id) => !poolIds.has(id)) ||
     pool.some(
       (p) =>
         !initialIds.has(p.playerId) && !p.addition && p.entrySeason === null,
     ) ||
-    pool.some((p) => !['QB', 'RB', 'WR', 'TE'].includes(p.position))
+    pool.some((p) => !positionsFor(state.league).includes(p.position))
   )
     throw new AuthError(
       409,
@@ -102,8 +113,7 @@ export async function calculateSettlement(
             order(p.entrySeason, p.entryWeek!) < order(season, week)),
       )
       .map((p) => p.playerId);
-  const external = (ids: string[]) =>
-    ids.map((id) => id.replace(/^nflverse:/, ''));
+  const external = (ids: string[]) => externalIds(state.league, ids);
   const history = [...state.initial.history];
   const positions = new Map(pool.map((p) => [p.playerId, p.position]));
   const positionChanges: { playerId: string; position: string }[] = [];
@@ -115,7 +125,7 @@ export async function calculateSettlement(
   for (let season = state.initialSeason; season <= state.season; season++)
     for (
       let week = season === state.initialSeason ? state.firstWeek : 1;
-      week <= (season === state.season ? state.week : 18);
+      week <= (season === state.season ? state.week : state.finalWeek);
       week++
     )
       weeks.push({ season, week });
@@ -131,10 +141,25 @@ export async function calculateSettlement(
       );
     const required = requiredIn(season, week);
     const requiredExternal = external(required);
-    const imported = await readImportHistory(db, source.id, requiredExternal);
-    if (season === state.season && week === state.week) {
+    const requiredSet = new Set(required),
+      requiredExternalSet = new Set(requiredExternal);
+    const imported = await readWeekImport(
+      db,
+      state.league,
+      source.id,
+      requiredExternal,
+    );
+    if (
+      season === state.season &&
+      week === state.week &&
+      imported.league === 'NCAAM'
+    ) {
       currentImportId = source.id;
-      const records = imported.records;
+      checkBasketballWeek(imported, current.games, positions, positionChanges);
+    } else if (season === state.season && week === state.week) {
+      currentImportId = source.id;
+      const records = (imported as Extract<WeekImport, { league: 'NFL' }>)
+        .records;
       for (const game of current.games) {
         const evidence = records.filter((row) => row.game?.id === game.id);
         if (
@@ -154,7 +179,7 @@ export async function calculateSettlement(
           );
       }
       for (const row of records.filter((row) =>
-        requiredExternal.includes(row.player.id),
+        requiredExternalSet.has(row.player.id),
       )) {
         if (
           row.participation === 'BYE' &&
@@ -201,10 +226,17 @@ export async function calculateSettlement(
           );
       }
     }
-    history.push(
-      ...imported.history.filter((entry) => required.includes(entry.playerId)),
-    );
+    for (const entry of imported.history)
+      if (requiredSet.has(entry.playerId)) history.push(entry);
   }
+  // Lookups by player keep settlement linear in the pool and history size.
+  const historyByPlayer = groupBy(history, (h) => h.playerId);
+  const priceByPlayer = firstBy(state.prices, (p) => p.playerId),
+    ownershipByPlayer = firstBy(state.ownership, (p) => p.playerId),
+    demandByPlayer = firstBy(state.demand, (p) => p.playerId),
+    initialPriced = new Set(
+      state.initial.snapshot.prices.map((p) => p.playerId),
+    );
   const medianFor = (position: string) => {
     const median = state.initial.snapshot.positionalMedians.find(
       (p) => p.position === position,
@@ -232,7 +264,7 @@ export async function calculateSettlement(
             positions.get(p.playerId) === position,
         )
         .flatMap((p) => {
-          const price = state.prices.find((x) => x.playerId === p.playerId);
+          const price = priceByPlayer.get(p.playerId);
           return price
             ? [{ playerId: p.playerId, priceCents: price.cents }]
             : [];
@@ -268,7 +300,7 @@ export async function calculateSettlement(
       };
     }
     const observations = selectObservations(
-      history.filter((h) => h.playerId === player.playerId),
+      historyByPlayer.get(player.playerId) ?? [],
       {
         playerId: player.playerId,
         seasons: Array.from(
@@ -278,23 +310,23 @@ export async function calculateSettlement(
         asOf: new Date(asOf).toISOString(),
       },
       state.settings.scoring,
+      state.settings.pricing.weights.length,
     );
     const weighted = observations.length
       ? rateObservations(observations, state.settings.pricing.weights)
           .observations
       : [];
     const initial =
-      player.entrySeason !== null ||
-      state.initial.snapshot.prices.some((p) => p.playerId === player.playerId);
-    const previous = state.prices.find((p) => p.playerId === player.playerId);
-    const opening = state.ownership.find((p) => p.playerId === player.playerId);
+      player.entrySeason !== null || initialPriced.has(player.playerId);
+    const previous = priceByPlayer.get(player.playerId);
+    const opening = ownershipByPlayer.get(player.playerId);
     if (!previous || !opening || !initial)
       throw new AuthError(
         409,
         'SNAPSHOT_INCOMPLETE',
         'A player is missing opening price, ownership or entry provenance.',
       );
-    const demand = state.demand.find((p) => p.playerId === player.playerId);
+    const demand = demandByPlayer.get(player.playerId);
     const price = calculateWeeklyPrice(
       {
         previousPriceCents: previous.cents,
@@ -313,16 +345,17 @@ export async function calculateSettlement(
             }),
       },
       state.settings.pricing,
+      state.settings.formulaVersion as FormulaVersion,
     );
     return { playerId: player.playerId, observations: weighted, ...price };
   });
+  const holdingsByUser = groupBy(state.holdings, (h) => h.userId),
+    settledPrices = firstBy(prices, (p) => p.playerId);
   const portfolios = state.members
     .map((member) => {
       let held = 0n;
-      for (const h of state.holdings.filter(
-        (h) => h.userId === member.userId,
-      )) {
-        const price = prices.find((p) => p.playerId === h.playerId);
+      for (const h of holdingsByUser.get(member.userId) ?? []) {
+        const price = settledPrices.get(h.playerId);
         if (!price)
           throw new AuthError(
             409,
@@ -357,9 +390,10 @@ export async function calculateSettlement(
         ? portfolios[index - 1]!.rank
         : index + 1;
   });
-  // Week 18 ends the regular season. A continuous competition then enters the
-  // offseason (D17); the next season opens through a separate administrator step.
-  const final = state.week === 18;
+  // The final week ends the regular season: week 18 for the NFL, the last
+  // week with regular-season games for NCAAM (D33). A continuous competition
+  // then enters the offseason (D17); the next season opens separately.
+  const final = state.week === state.finalWeek;
   const next = final ? null : weekSchedule(state.schedule.data, state.week + 1);
   if (next && next.cutoff >= state.endsAt)
     throw new AuthError(
@@ -371,7 +405,7 @@ export async function calculateSettlement(
     asOf,
     prices,
     portfolios,
-    notBefore: followingTuesday(current.cutoff),
+    notBefore: publicationTime(state.schedule.data, current.cutoff),
     next: next ? { week: state.week + 1, cutoff: next.cutoff } : null,
     // Written by publication with the price version (D21).
     additions: pool.filter((p) => p.addition).map((p) => p.playerId),
@@ -380,3 +414,76 @@ export async function calculateSettlement(
   };
 }
 export type SettlementResult = Awaited<ReturnType<typeof calculateSettlement>>;
+
+/**
+ * NCAAM (D33): the frozen import must cover every game that sets the week,
+ * and its games must match the schedule. Readiness already blocks a pool
+ * player with an unfinished or unresolved regular-season game.
+ */
+function checkBasketballWeek(
+  imported: Extract<WeekImport, { league: 'NCAAM' }>,
+  games: ReturnType<typeof weekSchedule>['games'],
+  positions: Map<string, string>,
+  positionChanges: { playerId: string; position: string }[],
+) {
+  const expected = new Set(imported.manifest.expectedGameIds);
+  if (games.some((g) => !expected.has(g.id)))
+    throw new AuthError(
+      409,
+      'GAMES_UNFINISHED',
+      'The completed import does not cover every scheduled game of the week.',
+    );
+  const scheduled = new Map(games.map((g) => [g.id, g]));
+  for (const record of imported.records) {
+    for (const row of record.games) {
+      const game = scheduled.get(row.game.id);
+      if (
+        game &&
+        (row.game.kickoffAt !== game.kickoffAt ||
+          row.game.homeTeam !== game.homeTeam ||
+          row.game.awayTeam !== game.awayTeam)
+      )
+        throw new AuthError(
+          409,
+          'SCHEDULE_CHANGED',
+          'Statistics and the current schedule disagree. Import corrected data.',
+        );
+    }
+    // D21: a position change takes effect at the first settled week whose
+    // frozen import lists the player at the new position with a game.
+    const playerId = internalId('NCAAM', record.player.id);
+    if (
+      record.games.length &&
+      record.player.position !== positions.get(playerId)
+    ) {
+      positions.set(playerId, record.player.position);
+      positionChanges.push({ playerId, position: record.player.position });
+    }
+  }
+  for (const observation of imported.history) {
+    const game = scheduled.get(observation.gameId.replace(/^espn:/, ''));
+    if (!game || game.kickoffAt !== observation.kickoffAt)
+      throw new AuthError(
+        409,
+        'SCHEDULE_CHANGED',
+        'Statistics and the current schedule disagree. Import corrected data.',
+      );
+  }
+}
+/** Groups items by key, keeping each group in input order. */
+function groupBy<T>(items: readonly T[], key: (item: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(key(item));
+    if (group) group.push(item);
+    else groups.set(key(item), [item]);
+  }
+  return groups;
+}
+/** Indexes items by key; like Array.find, the first match wins. */
+function firstBy<T>(items: readonly T[], key: (item: T) => string) {
+  const index = new Map<string, T>();
+  for (const item of items)
+    if (!index.has(key(item))) index.set(key(item), item);
+  return index;
+}

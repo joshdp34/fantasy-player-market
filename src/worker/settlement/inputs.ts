@@ -5,9 +5,13 @@ import type { ScoringConfig } from '../../shared/engine/scoring';
 import type { Schedule } from './schedule';
 import { AuthError } from '../auth/security';
 import { byteLength, D1_VALUE_BYTES, readStoredJson } from '../db/parts';
+import { importSchemaSql } from './league';
 
 export interface MarketState {
   competitionId: string;
+  league: 'NFL' | 'NCAAM';
+  /** The last regular-season week (D33): 18 for the NFL. */
+  finalWeek: number;
   /** The current period's season. A continuous competition spans several. */
   season: number;
   /** Season of period 1; settlement history starts at its first week. */
@@ -15,6 +19,8 @@ export interface MarketState {
   continuous: 0 | 1;
   endsAt: number;
   settingsVersion: number;
+  /** The competition's current settings; the next period opens with them. */
+  activeSettingsVersion: number;
   periodId: string;
   periodNumber: number;
   week: number;
@@ -62,12 +68,18 @@ export interface MarketState {
     startingCash: number;
     joinedAt: number;
   }[];
+  /** Read in the same batch as the compared inputs; empty when a stored run
+   * is parsed for publication, which does not need them. */
   holdings: {
     userId: string;
     playerId: string;
     quantity: number;
     basis: number;
   }[];
+  /** Compared in place of the holdings. Trades and ledger entries are never
+   * updated or deleted, and holdings change only with a trade, so these counts
+   * change whenever the holdings or cash do. */
+  holdingsMarker: { trades: number; ledger: number };
   cashErrors: number;
   holdingErrors: number;
 }
@@ -75,16 +87,20 @@ export interface MarketState {
 // Mutable settlement inputs are captured by one SQL statement and compared again
 // in every publication batch. Import bodies and initialization history are
 // immutable, so the history is read from stored parts (migration 0017) and
-// attached by parseMarketState instead of being compared. `elig` builds one
+// attached by parseMarketState instead of being compared. The same holds for
+// the schedule snapshot, compared by ID. Holdings are compared through trade
+// and ledger counts, which keeps the compared value small at college
+// basketball scale (docs/BASKETBALL_PLAN.md, phase 1). `elig` builds one
 // position map from the frozen pool; scanning that list again for every player
 // would read hundreds of thousands of rows.
 export const marketStateSql = `SELECT json_patch(json_object(
- 'competitionId',c.id,'season',p.season,'continuous',c.continuous,'endsAt',c.ends_at,'settingsVersion',p.settings_version,
+ 'competitionId',c.id,'league',c.league,'finalWeek',c.final_week,'season',p.season,'continuous',c.continuous,'endsAt',c.ends_at,'settingsVersion',p.settings_version,
+ 'activeSettingsVersion',c.active_settings_version,
  'initialSeason',(SELECT first.season FROM market_periods first WHERE first.competition_id=c.id AND first.period_number=1),
  'periodId',p.id,'periodNumber',p.period_number,'week',p.week,'closesAt',p.closes_at,
  'priceVersionId',c.active_price_version_id,'priceStatus',v.status,'firstWeek',init.first_week,
  'settings',json_object('formulaVersion',s.formula_version,'scoring',json(s.fantasy_scoring_json),
-   'pricing',json_object('weights',json_array(s.performance_weight_1,s.performance_weight_2,s.performance_weight_3),
+   'pricing',json_object('weights',json(s.performance_weights_json),
    'basePrice',s.base_price_cents/100.0,'performanceMultiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,
    'lambda',s.demand_lambda,'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,
    'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0)),
@@ -92,13 +108,13 @@ export const marketStateSql = `SELECT json_patch(json_object(
    'snapshotId',json_extract(init.body_json,'$.snapshot.snapshotId'),'eligiblePool',json_extract(init.body_json,'$.snapshot.eligiblePool'),
    'prices',json((SELECT json_group_array(json_object('playerId',json_extract(ip.value,'$.playerId'))) FROM json_each(init.body_json,'$.snapshot.prices') ip)),
    'positionalMedians',json((SELECT json_group_array(json_object('position',json_extract(pm.value,'$.position'),'performanceRating',json_extract(pm.value,'$.performanceRating'))) FROM json_each(init.body_json,'$.snapshot.positionalMedians') pm)))),
- 'schedule',json((SELECT json_object('id',ss.id,'data',json(ss.body_json)) FROM schedule_snapshots ss WHERE ss.season=p.season ORDER BY ss.retrieved_at DESC,ss.id DESC LIMIT 1)),
+ 'schedule',json((SELECT json_object('id',ss.id) FROM schedule_snapshots ss WHERE ss.league=c.league AND ss.season=p.season ORDER BY ss.retrieved_at DESC,ss.id DESC LIMIT 1)),
  'imports',json((SELECT json_group_array(json_object('id',i.id,'season',json_extract(i.manifest_json,'$.season'),'week',json_extract(i.manifest_json,'$.week'))) FROM (
-   SELECT di.id,di.manifest_json FROM data_imports di WHERE di.status='COMPLETE' AND di.schema_version='fpm-nflverse-v1'
-   AND json_extract(di.manifest_json,'$.week') BETWEEN 1 AND 18
+   SELECT di.id,di.manifest_json FROM data_imports di WHERE di.status='COMPLETE' AND di.schema_version=${importSchemaSql('c.league')}
+   AND json_extract(di.manifest_json,'$.week') BETWEEN 1 AND c.final_week
    AND json_extract(di.manifest_json,'$.season')*100+json_extract(di.manifest_json,'$.week')
      BETWEEN (SELECT first.season FROM market_periods first WHERE first.competition_id=c.id AND first.period_number=1)*100+init.first_week AND p.season*100+p.week
-   AND di.id=(SELECT newer.id FROM data_imports newer WHERE newer.status='COMPLETE' AND newer.schema_version='fpm-nflverse-v1'
+   AND di.id=(SELECT newer.id FROM data_imports newer WHERE newer.status='COMPLETE' AND newer.schema_version=di.schema_version
      AND json_extract(newer.manifest_json,'$.season')=json_extract(di.manifest_json,'$.season') AND json_extract(newer.manifest_json,'$.week')=json_extract(di.manifest_json,'$.week')
      ORDER BY newer.retrieved_at DESC,newer.id DESC LIMIT 1) ORDER BY json_extract(di.manifest_json,'$.season'),json_extract(di.manifest_json,'$.week')) i))
  ),json_object('pool',json((SELECT json_group_array(json_object('playerId',pool.player_id,'position',pool.position,'buyEligible',pool.buy_eligible,
@@ -124,8 +140,8 @@ export const marketStateSql = `SELECT json_patch(json_object(
    FROM trades WHERE competition_id=c.id AND market_period_id=p.id GROUP BY player_id ORDER BY player_id) d)),
  'members',json((SELECT json_group_array(json_object('userId',m.user_id,'status',m.status,'cash',m.cash_balance_cents,'startingCash',m.starting_cash_cents,'joinedAt',m.joined_at)) FROM (
    SELECT * FROM competition_members WHERE competition_id=c.id ORDER BY user_id) m)),
- 'holdings',json((SELECT json_group_array(json_object('userId',h.user_id,'playerId',h.player_id,'quantity',h.quantity,'basis',h.total_cost_basis_cents)) FROM (
-   SELECT * FROM holdings WHERE competition_id=c.id AND quantity>0 ORDER BY user_id,player_id) h)),
+ 'holdingsMarker',json_object('trades',(SELECT COUNT(*) FROM trades WHERE competition_id=c.id),
+   'ledger',(SELECT COUNT(*) FROM cash_ledger WHERE competition_id=c.id)),
  'cashErrors',(SELECT COUNT(*) FROM cash_reconciliation WHERE competition_id=c.id AND difference_cents<>0),
  'holdingErrors',(SELECT COUNT(*) FROM holdings_reconciliation WHERE competition_id=c.id AND (quantity_difference<>0 OR cost_basis_difference_cents<>0))
 )) AS body
@@ -140,10 +156,12 @@ export async function readMarketState(
   competitionId: string,
   periodId: string,
 ) {
-  const row = await db
-    .prepare(marketStateSql)
-    .bind(competitionId, periodId)
-    .first<{ body: string }>();
+  // One batch reads the inputs and the holdings from the same database state.
+  const [captured, held] = await db.batch([
+    db.prepare(marketStateSql).bind(competitionId, periodId),
+    db.prepare(holdingsSql).bind(competitionId),
+  ]);
+  const row = captured!.results[0] as { body: string } | undefined;
   if (!row)
     throw new AuthError(
       409,
@@ -157,18 +175,29 @@ export async function readMarketState(
       'MARKET_STATE_TOO_LARGE',
       'Settlement inputs exceed the hosted database value limit.',
     );
-  return {
-    serialized: row.body,
-    state: await parseMarketState(db, competitionId, row.body),
-  };
+  const state = await parseMarketState(db, competitionId, row.body);
+  state.holdings = (held!.results as MarketState['holdings']).map((h) => ({
+    userId: h.userId,
+    playerId: h.playerId,
+    quantity: h.quantity,
+    basis: h.basis,
+  }));
+  return { serialized: row.body, state };
 }
-/** Parses compared settlement inputs and attaches the frozen initial history. */
+const holdingsSql =
+  'SELECT user_id AS userId,player_id AS playerId,quantity,total_cost_basis_cents AS basis FROM holdings WHERE competition_id=? AND quantity>0 ORDER BY user_id,player_id';
+/**
+ * Parses compared settlement inputs and attaches the frozen initial history
+ * and the schedule. Holdings are not part of the compared inputs; only
+ * readMarketState, which calculates a settlement, reads them.
+ */
 export async function parseMarketState(
   db: D1Database,
   competitionId: string,
   serialized: string,
 ) {
   const state = JSON.parse(serialized) as MarketState;
+  state.holdings = [];
   const init = await db
     .prepare(
       'SELECT body_json FROM market_initializations WHERE competition_id=?',
@@ -188,6 +217,25 @@ export async function parseMarketState(
     init.body_json,
   );
   state.initial.history = body.history;
+  // Schedule snapshots are immutable, so the compared inputs carry only the
+  // snapshot ID and the games are read here. A college basketball season has
+  // thousands of games (docs/BASKETBALL_PLAN.md, phase 1).
+  if (state.schedule) {
+    const snapshot = await db
+      .prepare('SELECT body_json FROM schedule_snapshots WHERE id=?')
+      .bind(state.schedule.id)
+      .first<{ body_json: string }>();
+    if (!snapshot)
+      throw new AuthError(
+        409,
+        'SCHEDULE_REQUIRED',
+        'The schedule snapshot for these inputs is missing.',
+      );
+    state.schedule = {
+      id: state.schedule.id,
+      data: JSON.parse(snapshot.body_json) as Schedule,
+    };
+  }
   return state;
 }
 export function currentInputGuard(

@@ -40,12 +40,15 @@ export async function executeTrade(
   input: TradeExecution,
 ) {
   const scope = { competitionId, userId: session.user.id };
+  // Requests without a limit keep the original fingerprint, so a retry of a
+  // trade sent before D32 still matches its receipt.
   const fingerprint = await hash(
     JSON.stringify([
       input.side,
       input.playerId,
       input.priceVersionId,
       input.quantity,
+      ...(input.limitAmountCents === undefined ? [] : [input.limitAmountCents]),
     ]),
   );
   const receipt = async () => {

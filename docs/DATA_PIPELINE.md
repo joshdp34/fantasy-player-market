@@ -39,6 +39,14 @@ An absent player row may indicate no offensive statistics, inactivity or missing
 
 Manual imports pass the same validation and revision rules as automatic imports. Identify the administrator and record a reason for corrections. A retry can repair an incomplete import; it cannot replace the frozen inputs of an already published settlement.
 
+## Men's college basketball
+
+D33 uses hoopR 3.1.0, the SportsDataverse R package for ESPN men's college basketball, pinned in renv.lock. `scripts/import-hoopr.R` reads the season's schedule and player box scores and builds an `fpm-hoopr-v1` artifact through the same import boundary; IMPORTING.md lists its mappings.
+
+hoopR's release files are rebuilt about 6 a.m. Central the morning after a game day. A week that ended before yesterday reads them. The current week reads each game's box score directly from ESPN through hoopR's per-game functions, so a week can be imported after Sunday's last game instead of waiting for Monday's release (D33 item 3). A game the release schedule calls final but whose box score is missing stays unresolved.
+
+The schedule workflow (`.github/workflows/hoopr-schedule.yml`) has no timer. The Cloudflare market job starts it while an NCAAM competition is active, and a schedule is due every six hours. Weekly statistics are uploaded from the administrator's computer with `Weekly update.cmd`; see WEEKLY_UPDATE.md.
+
 ## Step 5 completion check
 
 Tests demonstrate a real historical-week import, a repeated import without duplication, rejected incomplete payloads and pricing replay from frozen revisions after corrections. Positive snap/game-event evidence is accepted; uncertain inactivity requires the audited manual path. Missing source rows never become zeros. Step 8 implements settlement publication/replay separately from import credentials; see docs/SETTLEMENT.md. Its lightweight R schedule workflow refreshes every six hours, increasing to 15 minutes near kickoff, behind the existing deployment gate.

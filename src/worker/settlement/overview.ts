@@ -1,10 +1,11 @@
 import { AuthError } from '../auth/security';
 import { latestSchedule, scheduleExpiry, weekSchedule } from './schedule';
-
-const POSITIONS = ['QB', 'RB', 'WR', 'TE'];
+import { asLeague, positionsFor } from './league';
 
 interface CompetitionRow {
   status: string;
+  league: string;
+  finalWeek: number;
   continuous: number;
   season: number;
   initialized: number | null;
@@ -25,7 +26,7 @@ interface CompetitionRow {
 export async function marketOverview(db: D1Database, competitionId: string) {
   const row = await db
     .prepare(
-      `SELECT c.status,c.continuous,c.season,(SELECT 1 FROM market_initializations i WHERE i.competition_id=c.id) AS initialized,
+      `SELECT c.status,c.league,c.final_week AS finalWeek,c.continuous,c.season,(SELECT 1 FROM market_initializations i WHERE i.competition_id=c.id) AS initialized,
       p.id AS periodId,p.season AS periodSeason,p.week,p.status AS periodStatus,p.closes_at AS closesAt,v.market_period_id AS priceVersionPeriodId
       FROM competitions c LEFT JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id
       LEFT JOIN price_versions v ON v.competition_id=c.id AND v.id=c.active_price_version_id AND v.status='PUBLISHED' WHERE c.id=?`,
@@ -43,6 +44,8 @@ export async function marketOverview(db: D1Database, competitionId: string) {
   return {
     competition: {
       status: row.status,
+      league: row.league,
+      finalWeek: row.finalWeek,
       continuous: row.continuous === 1,
       season: row.season,
       initialized: row.initialized === 1,
@@ -138,7 +141,11 @@ export async function marketPlayers(
     db
       .prepare(
         `SELECT a.id AS playerId,a.display_name AS name,a.position,a.team FROM players a
-        WHERE ?<>'' AND a.league=? AND a.status<>'RELEASED' AND a.position IN (${POSITIONS.map(() => '?').join(',')})
+        WHERE ?<>'' AND a.league=? AND a.status<>'RELEASED' AND a.position IN (${positionsFor(
+          asLeague(competition.league),
+        )
+          .map(() => '?')
+          .join(',')})
         AND (a.display_name LIKE ? ESCAPE '\\' OR a.id LIKE ? ESCAPE '\\')
         AND NOT EXISTS(SELECT 1 FROM competition_players cp WHERE cp.competition_id=? AND cp.player_id=a.id)
         ORDER BY a.display_name,a.id LIMIT 20`,
@@ -146,7 +153,7 @@ export async function marketPlayers(
       .bind(
         term,
         competition.league,
-        ...POSITIONS,
+        ...positionsFor(asLeague(competition.league)),
         `%${escapeLike(term)}%`,
         `%${escapeLike(term)}%`,
         competitionId,

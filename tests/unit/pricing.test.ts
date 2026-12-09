@@ -5,6 +5,8 @@ import {
   calculateRating,
   calculateWeeklyPrice,
   DEFAULT_PRICING,
+  livePriceCents,
+  liveTradeAmount,
   median,
   validatePricingConfig,
   type PricingConfig,
@@ -266,5 +268,116 @@ describe('pricing validation', () => {
     expect(() =>
       weekly({ fantasyPointsNewestFirst: [Number.MAX_VALUE] }),
     ).toThrow(/finite/);
+  });
+});
+
+describe('live prices (D32)', () => {
+  const market = (netShares: number, startingSharesOutstanding = 0) => ({
+    openingPriceCents: 10000,
+    netShares,
+    startingSharesOutstanding,
+  });
+  it('moves with net shares and stays within the weekly limits', () => {
+    expect(livePriceCents(market(0))).toBe(10000);
+    expect(livePriceCents(market(100))).toBe(11000);
+    expect(livePriceCents(market(-37))).toBe(9630);
+    expect(livePriceCents(market(150))).toBe(11500);
+    expect(livePriceCents(market(400))).toBe(11500);
+    expect(livePriceCents(market(-400))).toBe(8500);
+    // Opening ownership above the liquidity floor slows the movement.
+    expect(livePriceCents(market(100, 1000))).toBe(10200);
+    expect(livePriceCents({ ...market(1000), openingPriceCents: 19000 })).toBe(
+      20000,
+    );
+  });
+
+  it('prices each share at the live price it meets', () => {
+    expect(liveTradeAmount({ ...market(0), side: 'BUY', quantity: 3 })).toEqual(
+      { amountCents: 30030, quoteCents: 10000, nextQuoteCents: 10030 },
+    );
+    expect(
+      liveTradeAmount({ ...market(3), side: 'SELL', quantity: 3 }),
+    ).toEqual({ amountCents: 30030, quoteCents: 10030, nextQuoteCents: 10000 });
+    // Past the weekly limit every share costs the limit price.
+    expect(
+      liveTradeAmount({ ...market(140), side: 'BUY', quantity: 100 })
+        .amountCents,
+    ).toBe(
+      11400 +
+        11410 +
+        11420 +
+        11430 +
+        11440 +
+        11450 +
+        11460 +
+        11470 +
+        11480 +
+        11490 +
+        90 * 11500,
+    );
+  });
+
+  it('makes round trips and split orders cost the same as one order', () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (let i = 0; i < 500; i++) {
+      const opening = 500 + Math.floor(random() * 19500);
+      const owned = Math.floor(random() * 3000);
+      const net = Math.floor(random() * 1200) - 600;
+      const quantity = 1 + Math.floor(random() * 80);
+      const split = 1 + Math.floor(random() * quantity);
+      const input = {
+        openingPriceCents: opening,
+        startingSharesOutstanding: owned,
+      };
+      const buy = liveTradeAmount({
+        ...input,
+        netShares: net,
+        side: 'BUY',
+        quantity,
+      });
+      const sell = liveTradeAmount({
+        ...input,
+        netShares: net + quantity,
+        side: 'SELL',
+        quantity,
+      });
+      expect(sell.amountCents).toBe(buy.amountCents);
+      const part = (netShares: number, q: number) =>
+        q === 0
+          ? 0
+          : liveTradeAmount({ ...input, netShares, side: 'BUY', quantity: q })
+              .amountCents;
+      expect(part(net, split) + part(net + split, quantity - split)).toBe(
+        buy.amountCents,
+      );
+    }
+  });
+
+  it('settles fpm-v2 from the closing live price without another demand step', () => {
+    const v2 = calculateWeeklyPrice(
+      reference.input,
+      reference.config,
+      'fpm-v2',
+    );
+    // 100 net shares of 500 held: 6000 * (1 + 0.2 * 0.2) = 6240.
+    expect(v2.closingPriceCents).toBe(6240);
+    expect(v2.fundamentalPrice).toBeCloseTo(0.75 * 62.4 + 0.25 * 70.9, 10);
+    expect(v2.unrestrictedPrice).toBe(v2.fundamentalPrice);
+    // 64.525 is just under a half cent in floating point; Math.round gives 6452.
+    expect(v2.finalPriceCents).toBe(6452);
+    expect(v2.demand).toBe(0.2);
+    expect(v2.formulaVersion).toBe('fpm-v2');
+    // fpm-v1 output is unchanged.
+    expect(
+      calculateWeeklyPrice(reference.input, reference.config),
+    ).not.toHaveProperty('closingPriceCents');
+    expect(() =>
+      calculateWeeklyPrice(
+        reference.input,
+        reference.config,
+        'fpm-v3' as 'fpm-v2',
+      ),
+    ).toThrow(/Unsupported formula/);
   });
 });

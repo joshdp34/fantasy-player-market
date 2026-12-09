@@ -7,7 +7,12 @@ import { freezeOpeningOwnership } from '../../src/worker/db/periods';
 import { createSession } from '../../src/worker/auth/security';
 
 export async function tradingDatabase(
-  options: { priceCents?: number; playerIds?: string[]; week?: number } = {},
+  options: {
+    priceCents?: number;
+    playerIds?: string[];
+    week?: number;
+    formulaVersion?: string;
+  } = {},
 ) {
   const price = options.priceCents ?? 7000;
   const players = options.playerIds ?? ['qb', 'rb'];
@@ -71,8 +76,9 @@ export async function tradingDatabase(
         Date.now() + 86400000,
       );
       await run(
-        'INSERT INTO competition_settings(competition_id,version) VALUES(?,1)',
+        'INSERT INTO competition_settings(competition_id,version,formula_version) VALUES(?,1,?)',
         competitionId,
+        options.formulaVersion ?? 'fpm-v1',
       );
       await run(
         "UPDATE competitions SET active_settings_version=1,status='ACTIVE' WHERE id=?",

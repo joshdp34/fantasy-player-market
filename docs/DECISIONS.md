@@ -1,6 +1,6 @@
 # Decision register
 
-Updated November 26, 2026. Accepted decisions can guide implementation. Proposed decisions document a concrete recommendation; they do not change established rules. Resolve a proposal before implementing its dependent behavior. Unrelated development can continue.
+Updated December 8, 2026. Accepted decisions can guide implementation. Proposed decisions document a concrete recommendation; they do not change established rules. Resolve a proposal before implementing its dependent behavior. Unrelated development can continue.
 
 ## D01: Competition format
 
@@ -312,6 +312,62 @@ Accepted by the user on November 27, 2026. One hundred simulated users (`users.i
 ## D30: Automatic enrollment
 
 Requested by the user on November 27, 2026. A new account joins every active competition whose enrollment is open when it chooses its first public username, which completes registration; memberships need a username (D19). Each membership takes the D18 starting-cash quote and writes a `MEMBERSHIP_JOINED` audit entry with the reason "Automatic enrollment of a new account". Changing an existing username enrolls nobody, and an existing or withdrawn membership is left alone. After Google sign-in, a user with a username goes to the Competitions page; a new user goes to the account page to choose a username and then to Competitions.
+
+## D31: Simulated users rebalance
+
+Requested by the user on December 1, 2026. "Simulated trades.cmd" has every simulated user rebalance on the hosted site by the D29 rule: user k puts (100 − k)% of portfolio value into the best-value players at current ratings and prices and the rest into random players, making only the sales and purchases needed. An open market trades at once; a locked week places D28 orders. The local data copied to the hosted database includes the simulated users, so D29's local-only limit no longer applies to them. Queued orders now fill real members first, then simulated users, oldest first within each group, with at most 300 fills per market job and 100 in the publish request. Their trades count toward demand like any other.
+
+## D32: Live prices before kickoff
+
+Requested by the user on December 2, 2026. Formula `fpm-v2` replaces fixed weekly prices from the first period that opens after migration 0018. Until a week's cutoff, each trade moves its player's price. After the cutoff the price is frozen until settlement, and D28 orders still apply. This changes the rule that prices stay fixed during an open period, and it relaxes GAME_RULES.md's demand privacy rule for the price itself. Share counts stay private until the period settles.
+
+- The live price is the opening price × (1 + lambda × D), where D = clip((B − S) / max(O, L), −1, 1) counts the shares bought and sold so far this week. It is rounded to cents with `Math.round` and kept within the week's 15% and $5 to $200 limits.
+- Each share is priced at the live price it meets. A purchase pays the price before each share it adds, and a sale receives the price after each share it removes. Buying and immediately selling the same shares returns the same amount, and splitting an order does not change its total.
+- Settlement takes P as the week's closing live price, calculates F = (1 − alpha) × P + alpha × T and skips the demand step. The 15% and $5 to $200 limits are measured from the opening price.
+- D28 orders fill after publication, oldest first, through the normal trade checks, so each fill moves the price like any other trade. They start from the next week's opening price rather than all filling at it; otherwise an order could buy at the opening price and sell back at the price its own fill raised.
+- A confirmed trade carries the previewed amount as a limit. A purchase that would cost more, or a sale that would return less, is rejected with `PRICE_CHANGED`.
+- Concentration values the position at the price after the trade and the rest of the portfolio at current live prices. Portfolio pages and rankings still use published prices.
+
+Migration 0018 adds settings version `fpm-v2` to each draft and active competition. A period keeps the settings it opened with, so a week already open when the migration runs finishes at fixed prices. The next period opens with the competition's active settings version.
+
+## D33: Men's college basketball
+
+Accepted by the user on December 8, 2026, for the planned men's college basketball competition. Under D20 it is its own competition with its own portfolios, cash, prices and rankings. The NFL rules are unchanged. docs/BASKETBALL_PLAN.md records the build; the 2026-27 competition opened on December 9, 2026.
+
+- Data comes from hoopR (SportsDataverse), the R package that loads ESPN men's college basketball schedules and player box scores. The R importer in GitHub Actions stays the approved import path.
+- Fantasy points use the Yahoo/FanDuel formula: FP = Pts + 1.2 × Reb + 1.5 × Ast + 3 × Stl + 3 × Blk − TO. There are no shooting, three-point or double-double terms.
+- The pool covers all Division I schools (the 365 teams in ESPN's 31 Division I conferences in 2025–26) and players averaging 15 or more minutes a game.
+- A player's rating uses their five most recent observations instead of three.
+- Trading is open from Sunday night to Monday afternoon (America/Chicago). Outside that window members place D28 orders, which fill when the next window opens.
+- The competition covers the regular season only and ends when the regular season ends. Postseason games produce no market period and no observations.
+
+The December 8, 2026 sample of hoopR data (2025–26 and 2026–27 to date) supports these choices. Every final 2026–27 game through December 7 had player box scores, and the release files were rebuilt at about 6 a.m. Central the next morning. A player who did not play has an explicit `did_not_play` flag. ESPN athlete IDs stay the same when a player transfers. Applied to 2025–26, the rules give these results:
+
+- The pool has 2,714 players with 10 or more games: 1,680 guards, 927 forwards and 107 centers.
+- The median target price is $67, the 90th percentile $104 and the highest $163 at the current $10 + $3 × rating. Nobody reaches the $200 cap.
+- The weekly share of ratings that move more than 15% falls from 57% with three games to 44% with five.
+
+The user accepted these details the same day:
+
+1. Rating weights. The five newest observations are weighted 5/15, 4/15, 3/15, 2/15 and 1/15, newest first. A player with fewer than five observations uses the weights for the games they have, renormalized to sum to one, as the three-game rule does. With no observations, the positional median applies.
+2. Scoring week and cutoff. A week scores games that tip from Monday through Sunday, America/Chicago. Trading closes at the week's first scheduled tip-off, stored as an absolute UTC time, the same cutoff rule the NFL uses. Most Monday games tip at 5 p.m. Central or later, so the window usually closes Monday afternoon or evening. In 2025–26, 110 of 678 Monday games tipped between 10 a.m. and 4 p.m., mostly in November and December events, and those weeks close earlier.
+3. Publication. After Sunday's last game is final, the importer reads the box scores directly from ESPN through hoopR's per-game functions instead of waiting for the release files, which arrive about 6 a.m. Monday. The latest Sunday tip in 2025–26 was 10:20 p.m. Central. The administrator publishes once the import is ready, and publication opens the next week at once. A late publication shortens that week's window. D14's Tuesday rule stays for the NFL.
+4. Season end. The competition ends after the week containing the last regular-season conference games. Conference tournaments, which ESPN labels regular season, count as postseason and produce no market period and no observations. ESPN's 2026–27 schedule currently runs through March 7, 2027; conference tournaments are added later.
+5. Pool threshold. A player qualifies with at least five games in the current season and an average of 15 or more minutes in those games. Players who qualify after initialization join through D21 additions at their position's median price.
+6. Positions. PG and SG map to G, and SF and PF map to F. Rows labeled ATH or with no position go to manual review. Guards, forwards and centers each form a positional median cohort.
+
+The user accepted two participation rules the same day, during phase 4 of docs/BASKETBALL_PLAN.md:
+
+7. Zero minutes. A box score row with zero minutes and no `did_not_play` flag counts like `did_not_play`: a zero-point observation, as D09 gives an active-but-unused NFL player. In 2025–26 there were 728 such rows.
+8. Absent players. A player with no row in his team's final box score, usually injured, redshirting or away from the team, gets no observation for that game, as D25 treats an NFL player off the game-day roster. A returning player is priced from the games he played.
+
+The user accepted a third on December 9, 2026, during phase 5:
+
+9. Zero minutes with statistics. A box score row with zero minutes, no `did_not_play` flag and at least one nonzero scoring statistic counts as a played game scored from those statistics. ESPN rounds a few seconds of play down to zero minutes; the statistics are real events. Item 7 still covers zero-minute rows whose statistics are all zero. In 2025–26 there were 59 such rows.
+
+The user accepted a fourth on December 9, 2026, during phase 6:
+
+10. Games that never became final. Once a season is over, a regular-season game with no final result counts as not played: no observation for anyone, as a postponed or canceled game. A season is over when the importer reads it more than a day after its last scheduled game. Eight 2024–25 games, in weeks 1, 3, 6 and 11, never became final in hoopR's release files and would otherwise block their players' history. During a season such a game stays unresolved.
 
 ## Step 1 status
 

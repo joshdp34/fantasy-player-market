@@ -1,12 +1,16 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../app';
-import { scheduleDue, storeSchedule } from '../settlement/schedule';
+import {
+  MAX_SCHEDULE_BYTES,
+  scheduleDue,
+  storeSchedule,
+} from '../settlement/schedule';
+import { HOOPR_CHUNK_BYTES } from '../../shared/hoopr-contract';
 import { AuthError } from '../auth/security';
+import { MAX_CHUNK_BYTES } from '../../shared/import-contract';
 import {
-  importManifestSchema,
-  MAX_CHUNK_BYTES,
-} from '../../shared/import-contract';
-import {
+  anyManifestSchema,
+  AUTOMATIC_ACTOR,
   completeImport,
   importMode,
   ImportError,
@@ -75,10 +79,7 @@ importRoutes.use('*', async (c, next) => {
       503,
     );
   c.set('importMode', manual ? 'MANUAL' : 'AUTOMATIC');
-  c.set(
-    'importActor',
-    manual ? c.env.MANUAL_IMPORT_ACTOR! : 'github-actions:nflverse',
-  );
+  c.set('importActor', manual ? c.env.MANUAL_IMPORT_ACTOR! : AUTOMATIC_ACTOR);
   await next();
 });
 
@@ -118,8 +119,9 @@ async function readBody(
 }
 
 importRoutes.post('/', async (c) => {
-  const parsed = importManifestSchema.safeParse(
-    JSON.parse(await readBody(c.req.raw, 32 * 1024)),
+  // A basketball manifest lists up to 1,500 expected games.
+  const parsed = anyManifestSchema.safeParse(
+    JSON.parse(await readBody(c.req.raw, 64 * 1024)),
   );
   if (!parsed.success)
     throw new ImportError(
@@ -144,13 +146,16 @@ importRoutes.get('/schedule/due', async (c) => {
   const season = Number(c.req.query('season'));
   if (!Number.isInteger(season) || season < 1999 || season > 2100)
     throw new ImportError('Invalid schedule season', 400);
-  return c.json(await scheduleDue(c.env.DB, season));
+  const league = c.req.query('league') ?? 'NFL';
+  if (league !== 'NFL' && league !== 'NCAAM')
+    throw new ImportError('Invalid schedule league', 400);
+  return c.json(await scheduleDue(c.env.DB, season, Date.now(), league));
 });
 importRoutes.post('/schedule', async (c) =>
   c.json(
     await storeSchedule(
       c.env.DB,
-      JSON.parse(await readBody(c.req.raw, 128 * 1024)),
+      JSON.parse(await readBody(c.req.raw, MAX_SCHEDULE_BYTES)),
     ),
   ),
 );
@@ -178,7 +183,8 @@ importRoutes.put('/:id/chunks/:index', async (c) => {
     c.env.DB,
     c.req.param('id'),
     Number(index),
-    await readBody(c.req.raw),
+    // stageChunk then requires the exact size its manifest records.
+    await readBody(c.req.raw, Math.max(MAX_CHUNK_BYTES, HOOPR_CHUNK_BYTES)),
   );
   return c.json({ accepted: true });
 });

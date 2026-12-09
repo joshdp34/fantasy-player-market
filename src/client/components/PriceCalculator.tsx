@@ -8,29 +8,54 @@ import {
   DEFAULT_SCORING,
   type ScoringConfig,
 } from '../../shared/engine/scoring';
-import { money, percent } from '../api/participant';
+import { money, percent, sportOf } from '../api/participant';
+
+const ORDINALS = [
+  'Newest fantasy points',
+  'Second-newest points',
+  'Third-newest points',
+  'Fourth-newest points',
+  'Fifth-newest points',
+  'Sixth-newest points',
+  'Seventh-newest points',
+  'Eighth-newest points',
+  'Ninth-newest points',
+  'Tenth-newest points',
+];
+/** Sample scores, newest first, for each league's rating window. */
+const SAMPLE_POINTS: Record<string, string[]> = {
+  NFL: ['25', '18', '12'],
+  NCAAM: ['30', '22', '18', '25', '15'],
+};
 
 export function PriceCalculator({
   pricing = DEFAULT_PRICING,
   scoring = DEFAULT_SCORING,
+  league = 'NFL',
 }: {
   pricing?: PricingConfig;
   scoring?: ScoringConfig;
+  league?: string;
 }) {
+  const sport = sportOf(league);
+  const ratingWindow = pricing.weights.length;
   const [values, setValues] = useState({
     previous: '60',
-    newest: '25',
-    second: '18',
-    third: '12',
     bought: '150',
     sold: '50',
     opening: '500',
   });
+  const [points, setPoints] = useState(() =>
+    Array.from(
+      { length: ratingWindow },
+      (_, i) => (SAMPLE_POINTS[sport.league] ?? [])[i] ?? '',
+    ),
+  );
   let result: ReturnType<typeof calculateWeeklyPrice> | null = null,
     error = '';
   try {
-    const points = [values.newest, values.second, values.third];
-    if (!values.newest.trim() || (!values.second.trim() && values.third.trim()))
+    const filled = points.map((v) => v.trim() !== '');
+    if (!filled[0] || filled.some((f, i) => f && i > 0 && !filled[i - 1]))
       throw new Error(
         'Enter the newest score first, then consecutive older scores. Leave older scores blank for a short history.',
       );
@@ -58,13 +83,21 @@ export function PriceCalculator({
   }
   const labels: Record<keyof typeof values, string> = {
     previous: 'Previous price ($)',
-    newest: 'Newest fantasy points',
-    second: 'Second-newest points',
-    third: 'Third-newest points',
     bought: 'Shares bought',
     sold: 'Shares sold',
     opening: 'Opening shares outstanding',
   };
+  const field = (key: keyof typeof values) => (
+    <label key={key}>
+      {labels[key]}
+      <input
+        type="number"
+        step={key === 'previous' ? 'any' : '1'}
+        value={values[key]}
+        onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+      />
+    </label>
+  );
   return (
     <div className="participant">
       <section className="work-card">
@@ -75,19 +108,25 @@ export function PriceCalculator({
           hypothetical; they do not place trades or change competition settings.
         </p>
         <div className="field-grid">
-          {(Object.keys(values) as (keyof typeof values)[]).map((key) => (
-            <label key={key}>
-              {labels[key]}
+          {field('previous')}
+          {points.map((value, index) => (
+            <label key={`points-${index}`}>
+              {ORDINALS[index]}
               <input
                 type="number"
-                step={['bought', 'sold', 'opening'].includes(key) ? '1' : 'any'}
-                value={values[key]}
+                step="any"
+                value={value}
                 onChange={(e) =>
-                  setValues({ ...values, [key]: e.target.value })
+                  setPoints(
+                    points.map((v, i) => (i === index ? e.target.value : v)),
+                  )
                 }
               />
             </label>
           ))}
+          {field('bought')}
+          {field('sold')}
+          {field('opening')}
         </div>
         {error && <p role="status">{error}</p>}
         {result && (
@@ -132,8 +171,9 @@ export function PriceCalculator({
           <summary>How the calculation works</summary>
           <div className="explanation">
             <p>
-              Newest-first weights: {pricing.weights.join(', ')}. One- and
-              two-game histories use those weights divided by their sum.
+              Newest-first weights:{' '}
+              {pricing.weights.map((w) => Number(w.toFixed(4))).join(', ')}. A
+              shorter history uses the first weights divided by their sum.
               No-history players use their frozen eligible positional median.
             </p>
             <p>
@@ -170,18 +210,30 @@ export function PriceCalculator({
             <tbody>
               {Object.entries(scoring).map(([name, value]) => (
                 <tr key={name}>
-                  <th scope="row">{name.replaceAll('_', ' ')}</th>
+                  <th scope="row">
+                    {sport.stats.find((stat) => stat.name === name)?.label ??
+                      name.replaceAll('_', ' ')}
+                  </th>
                   <td>{value}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        <p>
-          Confirmed inactive or active-but-unused games add a zero observation.
-          A bye or explicit released-player no-game record adds none. Missing
-          data blocks settlement.
-        </p>
+        {sport.league === 'NFL' ? (
+          <p>
+            Confirmed inactive or active-but-unused games add a zero
+            observation. A bye or explicit released-player no-game record adds
+            none. Missing data blocks settlement.
+          </p>
+        ) : (
+          <p>
+            A player who did not play, or played zero minutes with no
+            statistics, adds a zero observation. A player missing from the box
+            score, a postponed game and tournament games add none. Missing data
+            blocks settlement.
+          </p>
+        )}
       </section>
     </div>
   );

@@ -21,8 +21,9 @@ interface Order {
 }
 
 /**
- * D28: while a week is locked, members place orders that fill at the next
- * week's opening prices. The listed price is the last completed week's.
+ * D28: while a week is locked, members place orders that fill after it
+ * settles, starting from the next week's opening prices. Under D32 each fill
+ * moves the price like any other trade.
  */
 export function OrderForm({
   competitionId,
@@ -60,7 +61,7 @@ export function OrderForm({
         session.csrfToken,
       );
       setMessage(
-        `Order placed: ${side === 'BUY' ? 'buy' : 'sell'} ${count} ${count === 1 ? 'share' : 'shares'} of ${player.name}. It fills at next week's opening price.`,
+        `Order placed: ${side === 'BUY' ? 'buy' : 'sell'} ${count} ${count === 1 ? 'share' : 'shares'} of ${player.name}. It fills after this week settles.`,
       );
       onChange?.();
     } catch (error) {
@@ -73,9 +74,10 @@ export function OrderForm({
     <section className="work-card" aria-labelledby="order-title">
       <h2 id="order-title">Place an order</h2>
       <p>
-        This week is locked while its games are played. Orders fill when the
-        week settles, at next week's opening prices, so the price below is a
-        guide. The last completed week's price is {money(player.priceCents)}.
+        This week is locked while its games are played. Orders fill after the
+        week settles, oldest first, starting from next week's opening prices, so
+        the price below is a guide. The current price is{' '}
+        {money(player.priceCents)}.
       </p>
       <div className="account-card-form">
         <label htmlFor="order-side">Order</label>

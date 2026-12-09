@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchDataStatus } from '../api/client';
 import type { DataStatus } from '../../shared/schemas';
+import { sportForLeague } from '../../shared/sports';
 
 const sourceNames: Record<string, string> = {
   stats: 'Player statistics',
@@ -8,6 +9,9 @@ const sourceNames: Record<string, string> = {
   rosters: 'Weekly rosters',
   snaps: 'Snap counts',
   pbp: 'Play-by-play',
+  mbb_player_box: 'Box scores',
+  mbb_schedule: 'Schedule',
+  espn: 'ESPN game summaries',
 };
 const displayTime = (value: string) =>
   new Intl.DateTimeFormat(undefined, {
@@ -16,12 +20,20 @@ const displayTime = (value: string) =>
     timeStyle: 'short',
   }).format(new Date(value)) + ' CT';
 
-export function DataFreshness({ refreshToken }: { refreshToken?: number }) {
+/** Import freshness for one league's data; NFL unless `league` names another. */
+export function DataFreshness({
+  refreshToken,
+  league = 'NFL',
+}: {
+  refreshToken?: number;
+  league?: string;
+}) {
+  const label = league === 'NFL' ? 'NFL' : sportForLeague(league).name;
   const [data, setData] = useState<DataStatus | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void fetchDataStatus(controller.signal)
+    void fetchDataStatus(controller.signal, league)
       .then((result) => {
         if (!controller.signal.aborted) {
           setData(result);
@@ -32,23 +44,25 @@ export function DataFreshness({ refreshToken }: { refreshToken?: number }) {
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [refreshToken]);
+  }, [refreshToken, league]);
   if (failed)
     return (
       <p className="data-caption">
-        NFL data status is temporarily unavailable. Refresh to try again.
+        {label} data status is temporarily unavailable. Refresh to try again.
       </p>
     );
   if (!data)
-    return <p className="data-caption">Checking NFL data updates...</p>;
+    return <p className="data-caption">Checking {label} data updates...</p>;
   if (!data.latest)
-    return <p className="data-caption">No NFL data has been imported yet.</p>;
+    return (
+      <p className="data-caption">No {label} data has been imported yet.</p>
+    );
   const latest = data.latest;
   return (
-    <aside className="panel-note" aria-label="NFL data updates">
+    <aside className="panel-note" aria-label={`${label} data updates`}>
       <div>
         <p>
-          NFL {latest.season}, week {latest.week}: received{' '}
+          {label} {latest.season}, week {latest.week}: received{' '}
           <time dateTime={latest.retrievedAt}>
             {displayTime(latest.retrievedAt)}
           </time>

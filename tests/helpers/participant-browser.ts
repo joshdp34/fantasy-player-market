@@ -4,6 +4,7 @@ import {
   calculateWeeklyPrice,
 } from '../../src/shared/engine/pricing';
 import { DEFAULT_SCORING } from '../../src/shared/engine/scoring';
+import { NCAAM } from '../../src/shared/sports';
 import { valuePortfolio } from '../../src/shared/portfolio';
 import type {
   Market,
@@ -13,20 +14,58 @@ import type {
 } from '../../src/client/api/participant';
 
 // Fictional browser-only responses. They never enter development or hosted D1.
-export async function participantBrowser(page: Page) {
-  const explanation = calculateWeeklyPrice({
-    previousPriceCents: 6000,
-    fantasyPointsNewestFirst: [25, 18, 12],
-    sharesBought: 150,
-    sharesSold: 50,
-    startingSharesOutstanding: 500,
-  });
+// `league: 'NCAAM'` serves a basketball competition (D33) with the same IDs.
+export async function participantBrowser(
+  page: Page,
+  options: { league?: 'NFL' | 'NCAAM' } = {},
+) {
+  const basketball = options.league === 'NCAAM';
+  const pricing = basketball
+    ? { ...DEFAULT_PRICING, weights: NCAAM.weights }
+    : DEFAULT_PRICING;
+  const explanation = calculateWeeklyPrice(
+    {
+      previousPriceCents: 6000,
+      fantasyPointsNewestFirst: basketball
+        ? [30, 22, 18, 25, 15]
+        : [25, 18, 12],
+      sharesBought: 150,
+      sharesSold: 50,
+      startingSharesOutstanding: 500,
+    },
+    pricing,
+  );
+  const lead = basketball
+      ? // Basketball teams are ESPN IDs with stored names.
+        {
+          name: 'Jordan Vale',
+          position: 'G',
+          team: '101',
+          teamName: 'Lakeside',
+        }
+      : { name: 'Alex Rivers', position: 'QB', team: 'CHI' },
+    second = basketball
+      ? {
+          name: 'Casey Holt',
+          position: 'F',
+          team: '102',
+          teamName: 'Hillcrest',
+        }
+      : { name: 'Sam Fields', position: 'WR', team: 'GB' },
+    competitionName = basketball ? 'Winter league' : 'Autumn league';
+  // The games behind the lead player's price, newest first.
+  const recentGames = (basketball ? [30, 22, 18, 25, 15] : [25, 18, 12]).map(
+    (points, index) => ({
+      points,
+      kickoffAt: new Date(
+        Date.UTC(2025, 11, 7) - index * (basketball ? 2 : 7) * 86400000,
+      ).toISOString(),
+    }),
+  );
   const players: Player[] = [
     {
       playerId: 'qb',
-      name: 'Alex Rivers',
-      position: 'QB',
-      team: 'CHI',
+      ...lead,
       playerStatus: 'ACTIVE',
       buyEnabled: 1,
       sellEnabled: 1,
@@ -35,6 +74,7 @@ export async function participantBrowser(page: Page) {
       targetDollars: 70.9,
       changePercent: 5,
       recentPoints: 25,
+      recentGames,
       closedDemand: 0.2,
       closedVolume: 200,
       openingShares: 500,
@@ -42,9 +82,7 @@ export async function participantBrowser(page: Page) {
     },
     {
       playerId: 'wr',
-      name: 'Sam Fields',
-      position: 'WR',
-      team: 'GB',
+      ...second,
       playerStatus: 'ACTIVE',
       buyEnabled: 1,
       sellEnabled: 1,
@@ -53,6 +91,7 @@ export async function participantBrowser(page: Page) {
       targetDollars: 40,
       changePercent: -2,
       recentPoints: 10,
+      recentGames: [],
       closedDemand: -0.1,
       closedVolume: 20,
       openingShares: 200,
@@ -72,9 +111,17 @@ export async function participantBrowser(page: Page) {
     week: 2,
     season: 2026,
     memberStatus: 'ACTIVE',
-    pricing: DEFAULT_PRICING,
-    scoring: DEFAULT_SCORING,
+    pricing,
+    scoring: basketball ? NCAAM.scoring : DEFAULT_SCORING,
     prices: players,
+    ...(basketball
+      ? {
+          league: 'NCAAM',
+          sport: 'basketball',
+          finalWeek: 18,
+          formulaVersion: 'fpm-v2',
+        }
+      : {}),
   };
   const state = {
     market,
@@ -85,6 +132,17 @@ export async function participantBrowser(page: Page) {
     failOnce: false,
     staleOnce: false,
     failReads: false,
+    // Off by default so other tests do not also find the ticker's links.
+    ticker: false,
+    // More holdings beside the QB position, for tests that need several.
+    extraHoldings: [] as {
+      playerId: string;
+      name: string;
+      position: string;
+      quantity: number;
+      basisCents: number;
+      priceCents: number;
+    }[],
     requests: [] as Record<string, unknown>[],
     trades: [] as Trade[],
     snapshots: [] as Record<string, unknown>[],
@@ -98,14 +156,15 @@ export async function participantBrowser(page: Page) {
         ? [
             {
               playerId: 'qb',
-              name: 'Alex Rivers',
-              position: 'QB',
+              name: lead.name,
+              position: lead.position,
               quantity: state.quantity,
               basisCents: state.basis,
               priceCents: players[0]!.priceCents,
             },
+            ...state.extraHoldings,
           ]
-        : [],
+        : state.extraHoldings,
       realized: [],
     }),
     competitionId: 'a',
@@ -156,7 +215,8 @@ export async function participantBrowser(page: Page) {
           ? [
               {
                 id: 'a',
-                name: 'Autumn league',
+                name: competitionName,
+                ...(basketball ? { league: 'NCAAM' } : {}),
                 season: 2026,
                 status: market.memberStatus,
                 competition_status: 'ACTIVE',
@@ -170,8 +230,8 @@ export async function participantBrowser(page: Page) {
         competitions: [
           {
             id: 'a',
-            name: 'Autumn league',
-            league: 'NFL',
+            name: competitionName,
+            league: basketball ? 'NCAAM' : 'NFL',
             season: 2026,
             starting_cash_cents: 1000000,
             member_status: state.admitted ? market.memberStatus : null,
@@ -199,6 +259,39 @@ export async function participantBrowser(page: Page) {
       );
     if (p === '/api/competitions/a/market')
       return json({ ...market, serverNow: Date.now() });
+    if (p === '/api/competitions/a/ticker')
+      return json({
+        competitionId: 'a',
+        week: market.week,
+        positions: state.ticker
+          ? [
+              {
+                position: lead.position,
+                movers: [
+                  {
+                    playerId: 'qb',
+                    name: lead.name,
+                    team: lead.team,
+                    priceCents: 6000,
+                    changePercent: 4.25,
+                  },
+                ],
+              },
+              {
+                position: second.position,
+                movers: [
+                  {
+                    playerId: 'wr',
+                    name: second.name,
+                    team: second.team,
+                    priceCents: 4000,
+                    changePercent: -2.5,
+                  },
+                ],
+              },
+            ]
+          : [],
+      });
     if (
       p === '/api/competitions/a/portfolio' ||
       p === '/api/competitions/a/my-portfolio'
@@ -232,6 +325,21 @@ export async function participantBrowser(page: Page) {
           },
         ],
       });
+    if (/^\/api\/competitions\/a\/players\/[^/]+\/prices$/.test(p)) {
+      const now = Date.now(),
+        hour = 3600000;
+      return json({
+        competitionId: 'a',
+        playerId: p.split('/').at(-2),
+        serverNow: now,
+        points: [
+          { t: now - 240 * hour, priceCents: 5800 },
+          { t: now - 72 * hour, priceCents: 5900 },
+          { t: now - 30 * hour, priceCents: 5950 },
+          { t: now - 2 * hour, priceCents: players[0]!.priceCents },
+        ],
+      });
+    }
     if (p.startsWith('/api/competitions/a/players/'))
       return json({
         playerId: p.split('/').at(-1),
@@ -252,13 +360,76 @@ export async function participantBrowser(page: Page) {
             explanation,
           },
         ],
-        observations: [],
-        game: {
-          homeTeam: 'CHI',
-          awayTeam: 'GB',
-          kickoffAt: new Date(market.cutoff).toISOString(),
-          status: 'SCHEDULED',
-        },
+        ...(basketball
+          ? {
+              league: 'NCAAM',
+              observations: [
+                {
+                  observation: {
+                    gameId: 'espn:game-1',
+                    revisionId: 'import-1:espn:game-1',
+                    kickoffAt: new Date(
+                      market.cutoff - 4 * 86400000,
+                    ).toISOString(),
+                    availableAt: new Date(
+                      market.cutoff - 3 * 86400000,
+                    ).toISOString(),
+                    participation: 'PLAYED',
+                    fantasyPoints: 30,
+                    contributions: {
+                      points: 18,
+                      rebounds: 6,
+                      assists: 3,
+                      steals: 3,
+                      blocks: 0,
+                      turnovers: -2,
+                    },
+                  },
+                  stats: {
+                    points: 18,
+                    rebounds: 5,
+                    assists: 2,
+                    steals: 1,
+                    blocks: 0,
+                    turnovers: 2,
+                    minutes: 31,
+                  },
+                },
+              ],
+              games: [
+                {
+                  homeTeam: '101',
+                  awayTeam: '102',
+                  homeName: 'Lakeside',
+                  awayName: 'Hillcrest',
+                  kickoffAt: new Date(market.cutoff).toISOString(),
+                  status: 'SCHEDULED',
+                  kind: 'REGULAR',
+                },
+                {
+                  homeTeam: '103',
+                  awayTeam: '101',
+                  homeName: 'Riverton',
+                  awayName: 'Lakeside',
+                  kickoffAt: new Date(
+                    market.cutoff + 3 * 86400000,
+                  ).toISOString(),
+                  status: 'SCHEDULED',
+                  kind: 'REGULAR',
+                },
+              ],
+            }
+          : {
+              observations: [],
+              games: [
+                {
+                  homeTeam: 'CHI',
+                  awayTeam: 'GB',
+                  kickoffAt: new Date(market.cutoff).toISOString(),
+                  status: 'SCHEDULED',
+                },
+              ],
+            }),
       });
     if (p.includes('/trades/')) {
       const body = route.request().postDataJSON();
@@ -277,6 +448,9 @@ export async function participantBrowser(page: Page) {
         priceVersionId: market.priceVersionId,
         quantity: body.quantity,
         priceCents: players[0]!.priceCents,
+        livePricing: false,
+        quoteCents: players[0]!.priceCents,
+        nextQuoteCents: players[0]!.priceCents,
         amountCents: amount,
         remainingCashCents: state.cash + (side === 'BUY' ? -amount : amount),
         resultingQuantity:

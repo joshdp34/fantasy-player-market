@@ -12,67 +12,132 @@ import {
   type Portfolio,
   type PlayerDetail,
   type Session,
+  sportOf,
+  teamLabel,
 } from '../api/participant';
+import type { SportDefinition } from '../../shared/sports';
+import { ColumnHeading } from '../components/ColumnHeading';
+import { nextSort, sortRows, type TableSort } from '../table-sort';
+import { PricePathChart } from '../components/PricePathChart';
 import { HistoryChart } from '../components/HistoryChart';
 import { TradeForm } from '../components/TradeForm';
 import { OrderForm, OrderList } from '../components/OrderForm';
+import { RecentPoints } from '../components/RecentPoints';
 
+/** Market columns, worded for the competition's sport. */
+const marketColumns = (sport: SportDefinition) =>
+  [
+    ['name', 'Player', 'The player. Select a name to see research and trade.'],
+    [
+      'position',
+      'Position',
+      `${listOf(sport.positions.map((p) => sport.positionNames[p] ?? p))}.`,
+    ],
+    ['team', 'Team', `The player's current ${sport.name} team.`],
+    [
+      'priceCents',
+      'Price',
+      `The cost of one share right now. In a live-price week it moves with each trade until the week's first ${sport.gameStart}.`,
+    ],
+    [
+      'changePercent',
+      'Weekly change',
+      'How much the price changed at the last weekly settlement, compared with the week before.',
+    ],
+    [
+      'recentPoints',
+      'Recent points',
+      `${sentenceCase(sport.scoringName)} fantasy points in the player's most recent counted game.`,
+    ],
+    [
+      'targetDollars',
+      'Target',
+      'The price recent performance points to: $10 plus $3 for each point of the weighted rating. Each settlement moves the price a quarter of the way there.',
+    ],
+    [
+      'gap',
+      'Value gap',
+      'How far the target is above (+) or below (-) the current price, as a percentage of the price.',
+    ],
+    [
+      'closedDemand',
+      'Closed demand',
+      'Net buying in the last settled week: shares bought minus shares sold, divided by the larger of shares held at the start of the week and 200. It ranges from -1 to +1.',
+    ],
+    [
+      'closedVolume',
+      'Closed volume',
+      'Shares bought plus shares sold in the last settled week.',
+    ],
+  ] as const;
+type MarketKey = ReturnType<typeof marketColumns>[number][0];
+/** A box score's statistics in the sport's order, then minutes if present. */
+const statRows = (
+  sport: SportDefinition,
+  stats: Readonly<Record<string, number | null | undefined>>,
+): [string, string][] => [
+  ...sport.stats
+    .filter((stat) => stat.name in stats)
+    .map((stat): [string, string] => [stat.name, stat.label]),
+  ...Object.keys(stats)
+    .filter((name) => !sport.stats.some((stat) => stat.name === name))
+    .map((name): [string, string] => [
+      name,
+      name === 'minutes' ? 'Minutes' : sentenceCase(name.replaceAll('_', ' ')),
+    ]),
+];
+/** "A, B or C", with the first word capitalized and the rest lower case. */
+const listOf = (names: readonly string[]) => {
+  const lower = names.map((n, i) => (i ? n.toLowerCase() : n));
+  return lower.length < 2
+    ? (lower[0] ?? '')
+    : `${lower.slice(0, -1).join(', ')} or ${lower.at(-1)}`;
+};
+const sentenceCase = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+const TEXT_COLUMNS: readonly MarketKey[] = ['name', 'position', 'team'];
+const DEFAULT_SORT: TableSort<MarketKey> = {
+  key: 'priceCents',
+  direction: 'descending',
+};
 const gap = (p: Player) =>
   (100 * (p.targetDollars * 100 - p.priceCents)) / p.priceCents;
 export function PlayerMarket({
   competitionId,
   players,
+  league,
 }: {
   competitionId: string;
+  league?: string;
   players: Player[];
 }) {
+  const order = sportOf(league).positions;
   const [search, setSearch] = useState(''),
     [position, setPosition] = useState(''),
     [team, setTeam] = useState(''),
     [min, setMin] = useState(''),
     [max, setMax] = useState(''),
-    [sort, setSort] = useState('name'),
-    [direction, setDirection] = useState('asc');
-  function numeric(p: Player) {
-    return sort === 'gap'
-      ? gap(p)
-      : p[
-          sort as
-            | 'priceCents'
-            | 'changePercent'
-            | 'recentPoints'
-            | 'closedDemand'
-            | 'closedVolume'
-            | 'targetDollars'
-        ];
-  }
-  const rows = players
-    .filter(
-      (p) =>
-        p.name.toLowerCase().includes(search.toLowerCase()) &&
-        (!position || p.position === position) &&
-        (!team || p.team === team) &&
-        (!min || p.priceCents >= Number(min) * 100) &&
-        (!max || p.priceCents <= Number(max) * 100),
-    )
-    .sort((a, b) => {
-      let result: number;
-      if (['name', 'position', 'team'].includes(sort))
-        result = String(
-          a[sort as 'name' | 'position' | 'team'] ?? '',
-        ).localeCompare(String(b[sort as 'name' | 'position' | 'team'] ?? ''));
-      else {
-        const av = numeric(a),
-          bv = numeric(b);
-        if (av === null || bv === null)
-          return Number(av === null) - Number(bv === null);
-        result = av - bv;
-      }
-      return (
-        (direction === 'asc' ? result : -result) ||
-        a.playerId.localeCompare(b.playerId)
-      );
-    });
+    [sort, setSort] = useState(DEFAULT_SORT);
+  const rows = players.filter(
+    (p) =>
+      p.name.toLowerCase().includes(search.toLowerCase()) &&
+      (!position || p.position === position) &&
+      (!team || p.team === team) &&
+      (!min || p.priceCents >= Number(min) * 100) &&
+      (!max || p.priceCents <= Number(max) * 100),
+  );
+  const sorted = sortRows(
+    rows,
+    (p) =>
+      sort.key === 'gap'
+        ? gap(p)
+        : sort.key === 'team'
+          ? teamLabel(p)
+          : p[sort.key],
+    sort.direction,
+    (a, b) =>
+      a.name.localeCompare(b.name) || a.playerId.localeCompare(b.playerId),
+  );
   return (
     <section className="work-card">
       <h2>Research the market</h2>
@@ -97,9 +162,15 @@ export function PlayerMarket({
             onChange={(e) => setPosition(e.target.value)}
           >
             <option value="">All positions</option>
-            {[...new Set(players.map((p) => p.position))].sort().map((p) => (
-              <option key={p}>{p}</option>
-            ))}
+            {[...new Set(players.map((p) => p.position))]
+              .sort(
+                (a, b) =>
+                  (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) ||
+                  a.localeCompare(b),
+              )
+              .map((p) => (
+                <option key={p}>{p}</option>
+              ))}
           </select>
         </label>
         <label>
@@ -107,13 +178,17 @@ export function PlayerMarket({
           <select value={team} onChange={(e) => setTeam(e.target.value)}>
             <option value="">All teams</option>
             {[
-              ...new Set(
-                players.map((p) => p.team).filter((p): p is string => !!p),
+              ...new Map(
+                players
+                  .filter((p) => !!p.team)
+                  .map((p) => [p.team!, teamLabel(p)] as const),
               ),
             ]
-              .sort()
-              .map((p) => (
-                <option key={p}>{p}</option>
+              .sort((a, b) => a[1].localeCompare(b[1]))
+              .map(([code, label]) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
               ))}
           </select>
         </label>
@@ -137,37 +212,6 @@ export function PlayerMarket({
             onChange={(e) => setMax(e.target.value)}
           />
         </label>
-        <label>
-          Sort by
-          <select value={sort} onChange={(e) => setSort(e.target.value)}>
-            {Object.entries({
-              name: 'Name',
-              position: 'Position',
-              team: 'Team',
-              priceCents: 'Share price',
-              changePercent: 'Weekly change',
-              recentPoints: 'Recent points',
-              closedDemand: 'Closed demand',
-              closedVolume: 'Closed volume',
-              targetDollars: 'Target price',
-              gap: 'Value gap',
-            }).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Order
-          <select
-            value={direction}
-            onChange={(e) => setDirection(e.target.value)}
-          >
-            <option value="asc">Ascending</option>
-            <option value="desc">Descending</option>
-          </select>
-        </label>
         <button
           className="button button-light"
           onClick={() => {
@@ -176,8 +220,7 @@ export function PlayerMarket({
             setTeam('');
             setMin('');
             setMax('');
-            setSort('name');
-            setDirection('asc');
+            setSort(DEFAULT_SORT);
           }}
         >
           Reset filters
@@ -201,36 +244,38 @@ export function PlayerMarket({
             </caption>
             <thead>
               <tr>
-                {[
-                  'Player',
-                  'Position',
-                  'Team',
-                  'Price',
-                  'Weekly change',
-                  'Recent points',
-                  'Target',
-                  'Value gap',
-                  'Closed demand',
-                  'Closed volume',
-                ].map((h) => (
-                  <th scope="col" key={h}>
-                    {h}
-                  </th>
-                ))}
+                {marketColumns(sportOf(league)).map(
+                  ([key, label, description]) => (
+                    <ColumnHeading
+                      key={key}
+                      label={label}
+                      description={description}
+                      sort={{
+                        direction: sort.key === key ? sort.direction : null,
+                        onSort: () =>
+                          setSort((s) =>
+                            nextSort(s, key, TEXT_COLUMNS.includes(key)),
+                          ),
+                      }}
+                    />
+                  ),
+                )}
               </tr>
             </thead>
             <tbody>
-              {rows.map((p) => (
+              {sorted.map((p) => (
                 <tr key={p.playerId}>
                   <th scope="row">
-                    <Link
-                      to={path(
-                        competitionId,
-                        `players/${encodeURIComponent(p.playerId)}`,
-                      )}
-                    >
-                      {p.name}
-                    </Link>
+                    <RecentPoints games={p.recentGames}>
+                      <Link
+                        to={path(
+                          competitionId,
+                          `players/${encodeURIComponent(p.playerId)}`,
+                        )}
+                      >
+                        {p.name}
+                      </Link>
+                    </RecentPoints>
                     {p.playerStatus.toUpperCase() === 'RELEASED' && (
                       <small className="cell-note">Released · sales only</small>
                     )}
@@ -238,7 +283,7 @@ export function PlayerMarket({
                   <td>
                     <span className="position-tag">{p.position}</span>
                   </td>
-                  <td>{p.team ?? 'No team'}</td>
+                  <td>{teamLabel(p)}</td>
                   <td>{money(p.priceCents)}</td>
                   <td>{percent(p.changePercent)}</td>
                   <td>{p.recentPoints?.toFixed(2) ?? 'Unavailable'}</td>
@@ -309,7 +354,8 @@ export function PlayerResearch({
     );
   const current =
       detail?.priceVersionId === market.priceVersionId ? detail : null,
-    e = player.explanation;
+    e = player.explanation,
+    sport = sportOf(market.league);
   return (
     <>
       <Link className="text-link" to={path(competitionId, 'market')}>
@@ -320,7 +366,8 @@ export function PlayerResearch({
           <span className="position-tag">{player.position}</span>
           <h2>{player.name}</h2>
           <p>
-            {player.team ?? 'No current team'} · {player.playerStatus}
+            {player.team ? teamLabel(player) : 'No current team'} ·{' '}
+            {player.playerStatus}
           </p>
         </div>
         <div className="player-price">
@@ -355,6 +402,12 @@ export function PlayerResearch({
                 target
               />
             )}
+            <PricePathChart
+              competitionId={competitionId}
+              playerId={playerId}
+              name={player.name}
+              priceCents={player.priceCents}
+            />
           </section>
           <section className="work-card">
             <h2>Why this price?</h2>
@@ -465,10 +518,10 @@ export function PlayerResearch({
                           </tr>
                         </thead>
                         <tbody>
-                          {Object.entries(stats).map(([name, value]) => (
+                          {statRows(sport, stats).map(([name, label]) => (
                             <tr key={name}>
-                              <th scope="row">{name.replaceAll('_', ' ')}</th>
-                              <td>{value ?? 'Unavailable'}</td>
+                              <th scope="row">{label}</th>
+                              <td>{stats[name] ?? 'Unavailable'}</td>
                               <td>
                                 {o.contributions?.[
                                   name as keyof typeof stats
@@ -482,8 +535,9 @@ export function PlayerResearch({
                   ) : (
                     <p>
                       Raw statistics are unavailable for this observation.
-                      Confirmed inactive or unused participation is scored as
-                      zero.
+                      {sport.league === 'NFL'
+                        ? ' Confirmed inactive or unused participation is scored as zero.'
+                        : ' A player who did not play in the game scores zero.'}
                     </p>
                   )}
                 </details>
@@ -523,6 +577,8 @@ export function PlayerResearch({
             player={player}
             version={market.priceVersionId}
             blocked={blocked}
+            live={market.formulaVersion === 'fpm-v2'}
+            gameStart={sport.gameStart}
             onRefresh={refresh}
           />
           {orderable && (
@@ -542,22 +598,34 @@ export function PlayerResearch({
           )}
           <section className="work-card">
             <h2>This week's schedule</h2>
-            {current?.game ? (
-              <>
-                <p>
-                  {current.game.awayTeam} at {current.game.homeTeam}
-                </p>
-                <p>
-                  {current.game.kickoffAt
-                    ? `${time(current.game.kickoffAt)} CT`
-                    : 'Kickoff unresolved'}{' '}
-                  · {current.game.status.toLowerCase().replaceAll('_', ' ')}
-                </p>
-              </>
+            {current?.games?.length ? (
+              <ul className="game-list">
+                {current.games.map((game) => (
+                  <li
+                    key={`${game.awayTeam}-${game.homeTeam}-${game.kickoffAt}`}
+                  >
+                    <p>
+                      {game.awayName ?? game.awayTeam} at{' '}
+                      {game.homeName ?? game.homeTeam}
+                      {game.kind && game.kind !== 'REGULAR'
+                        ? ' (not scored)'
+                        : ''}
+                    </p>
+                    <p>
+                      {game.kickoffAt
+                        ? `${time(game.kickoffAt)} CT`
+                        : `${sentenceCase(sport.gameStart)} unresolved`}{' '}
+                      · {game.status.toLowerCase().replaceAll('_', ' ')}
+                    </p>
+                  </li>
+                ))}
+              </ul>
             ) : (
               <p>
-                No confirmed game information is available here. This does not
-                establish a bye.
+                No confirmed game information is available here.
+                {sport.league === 'NFL'
+                  ? ' This does not establish a bye.'
+                  : ''}
               </p>
             )}
           </section>

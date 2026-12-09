@@ -4,6 +4,11 @@ import type {
   TradePreview,
 } from '../../shared/trading-contract';
 import type { TradingState } from './repository';
+import {
+  LIVE_FORMULA_VERSION,
+  liveTradeAmount,
+  livePriceCents,
+} from '../../shared/engine/pricing';
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
 export interface Violation {
@@ -34,9 +39,12 @@ function ratio(value: number): [bigint, bigint] {
     ? [numerator, 10n ** BigInt(scale)]
     : [numerator * 10n ** BigInt(-scale), 1n];
 }
+/** Largest order the live price is calculated for; limits reject far less. */
+const LIVE_QUANTITY_LIMIT = 10_000_000;
+
 export function evaluateTrade(
   state: TradingState,
-  input: TradeInput & { side: TradeSide },
+  input: TradeInput & { side: TradeSide; limitAmountCents?: number },
   now = Date.now(),
 ): TradePreview {
   const violations: Violation[] = [];
@@ -116,13 +124,46 @@ export function evaluateTrade(
     );
   if (!integer(state.cashCents))
     fail('ACCOUNT_UNAVAILABLE', 'The account balance is unavailable.');
+  const live = state.formulaVersion === LIVE_FORMULA_VERSION;
+  if (live && !state.pricing)
+    fail(
+      'SETTINGS_UNAVAILABLE',
+      'Trading settings are unavailable or unsupported.',
+    );
+  // At fixed prices (fpm-v1) the quote is the published price. Under D32 it
+  // moves with the period's net shares bought.
+  const quote = (
+    priceCents: number | null,
+    openingShares: number | null | undefined,
+    netShares: number | null | undefined,
+  ): number | null => {
+    if (!integer(priceCents) || priceCents === 0) return null;
+    if (!live) return priceCents;
+    try {
+      return livePriceCents(
+        {
+          openingPriceCents: priceCents,
+          netShares: netShares ?? 0,
+          startingSharesOutstanding: openingShares ?? 0,
+        },
+        state.pricing!,
+      );
+    } catch {
+      return null;
+    }
+  };
   let portfolio: bigint | null = integer(state.cashCents)
     ? BigInt(state.cashCents)
     : null;
+  let ownedValue = 0n;
   for (const holding of state.holdings) {
+    const price = quote(
+      holding.priceCents,
+      holding.openingShares,
+      holding.netShares,
+    );
     if (
-      !integer(holding.priceCents) ||
-      holding.priceCents === 0 ||
+      price === null ||
       !integer(holding.quantity) ||
       !integer(holding.basisCents)
     ) {
@@ -131,8 +172,11 @@ export function evaluateTrade(
         'VALUATION_UNAVAILABLE',
         'A held player is missing a valid published price or holding record.',
       );
-    } else if (portfolio !== null)
-      portfolio += BigInt(holding.quantity) * BigInt(holding.priceCents);
+    } else if (portfolio !== null) {
+      portfolio += BigInt(holding.quantity) * BigInt(price);
+      if (holding.playerId === input.playerId)
+        ownedValue = BigInt(holding.quantity) * BigInt(price);
+    }
   }
   const owned = state.holdings.find((h) => h.playerId === input.playerId);
   const quantity = owned?.quantity ?? 0;
@@ -142,24 +186,73 @@ export function evaluateTrade(
       (input.side === 'BUY' ? 1n : -1n) * BigInt(input.quantity),
   );
   let amountCents: number | null = null,
+    priceCents: number | null = null,
+    nextQuoteCents: number | null = null,
     remainingCashCents: number | null = null,
     resultingBasisCents: number | null = null,
     basisDeltaCents: number | null = null,
     realizedGainCents: number | null = null,
     positionValueCents: number | null = null;
   const portfolioValueCents = portfolio === null ? null : safe(portfolio);
-  if (!integer(state.priceCents) || state.priceCents === 0)
+  let amount: bigint | null = null;
+  const quoteCents = quote(
+    state.priceCents,
+    state.openingShares,
+    state.netShares,
+  );
+  if (quoteCents === null)
     fail('PRICES_UNAVAILABLE', 'This player has no valid published price.');
-  else {
-    const amount = BigInt(input.quantity) * BigInt(state.priceCents);
+  else if (!live) {
+    amount = BigInt(input.quantity) * BigInt(quoteCents);
+    nextQuoteCents = quoteCents;
+  } else if (input.quantity > LIVE_QUANTITY_LIMIT)
+    fail(
+      'AMOUNT_OUT_OF_RANGE',
+      'This trade exceeds the supported exact amount range.',
+    );
+  else
+    try {
+      const result = liveTradeAmount(
+        {
+          openingPriceCents: state.priceCents!,
+          netShares: state.netShares ?? 0,
+          startingSharesOutstanding: state.openingShares ?? 0,
+          side: input.side,
+          quantity: input.quantity,
+        },
+        state.pricing!,
+      );
+      amount = BigInt(result.amountCents);
+      nextQuoteCents = result.nextQuoteCents;
+    } catch {
+      fail(
+        'AMOUNT_OUT_OF_RANGE',
+        'This trade exceeds the supported exact amount range.',
+      );
+    }
+  if (amount !== null && nextQuoteCents !== null) {
     amountCents = safe(amount);
+    // The average per share, rounded half up.
+    priceCents = safe(
+      (2n * amount + BigInt(input.quantity)) / (2n * BigInt(input.quantity)),
+    );
+    if (
+      input.limitAmountCents !== undefined &&
+      (input.side === 'BUY'
+        ? amount > BigInt(input.limitAmountCents)
+        : amount < BigInt(input.limitAmountCents))
+    )
+      fail(
+        'PRICE_CHANGED',
+        'The price moved since your preview. Review the new amount.',
+      );
     if (integer(state.cashCents))
       remainingCashCents = safe(
         BigInt(state.cashCents) + (input.side === 'BUY' ? -amount : amount),
       );
     if (resultingQuantity !== null)
       positionValueCents = safe(
-        BigInt(resultingQuantity) * BigInt(state.priceCents),
+        BigInt(resultingQuantity) * BigInt(nextQuoteCents),
       );
     if (input.side === 'BUY') {
       if (amount > BigInt(state.cashCents))
@@ -172,10 +265,10 @@ export function evaluateTrade(
         fail('SHARE_LIMIT', 'The resulting position exceeds the share limit.');
       if (settingsValid && portfolio !== null && resultingQuantity !== null) {
         const [numerator, denominator] = ratio(state.maxConcentration!);
-        if (
-          BigInt(resultingQuantity) * BigInt(state.priceCents) * denominator >
-          portfolio * numerator
-        )
+        // Value after the trade: the player at its new price, cash less the cost.
+        const position = BigInt(resultingQuantity) * BigInt(nextQuoteCents);
+        const after = portfolio - ownedValue - amount + position;
+        if (position * denominator > after * numerator)
           fail(
             'CONCENTRATION_LIMIT',
             'The resulting position exceeds the concentration limit.',
@@ -199,7 +292,10 @@ export function evaluateTrade(
     playerId: input.playerId,
     quantity: input.quantity,
     priceVersionId: state.priceVersionId,
-    priceCents: state.priceCents,
+    priceCents,
+    livePricing: live,
+    quoteCents,
+    nextQuoteCents,
     amountCents,
     remainingCashCents,
     resultingQuantity,

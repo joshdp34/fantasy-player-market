@@ -6,18 +6,31 @@ import type { GameHistoryEntry } from '../../shared/engine/history';
 import type { PricingConfig } from '../../shared/engine/pricing';
 import type { ScoringConfig } from '../../shared/engine/scoring';
 import { AuthError } from '../auth/security';
-import { readImportHistory } from '../imports/service';
-import { partStatements, readStoredJson } from '../db/parts';
-import { latestSchedule, scheduleExpiry, weekSchedule } from './schedule';
+import { readStoredJson, writeParts } from '../db/parts';
+import {
+  lastRegularWeek,
+  latestSchedule,
+  scheduleExpiry,
+  weekSchedule,
+} from './schedule';
+import {
+  externalIds,
+  hasGameEvidence,
+  NFL_FINAL_WEEK,
+  readWeekImport,
+  type League,
+} from './league';
 
-const initialStateSql = `SELECT json_object('status',c.status,'season',c.season,'startsAt',c.starts_at,'endsAt',c.ends_at,'settingsVersion',c.active_settings_version,
+const initialStateSql = `SELECT json_object('status',c.status,'league',c.league,'finalWeek',c.final_week,'season',c.season,'startsAt',c.starts_at,'endsAt',c.ends_at,'settingsVersion',c.active_settings_version,
  'priceVersionId',c.active_price_version_id,'periodId',c.current_period_id,
- 'settings',json((SELECT json_object('formula',s.formula_version,'scoring',s.fantasy_scoring_json,'base',s.base_price_cents,'multiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,'liquidity',s.liquidity_parameter,'change',s.maximum_weekly_change,'min',s.minimum_price_cents,'max',s.maximum_price_cents,'w1',s.performance_weight_1,'w2',s.performance_weight_2,'w3',s.performance_weight_3) FROM competition_settings s WHERE s.competition_id=c.id AND s.version=c.active_settings_version)),
+ 'settings',json((SELECT json_object('formula',s.formula_version,'scoring',s.fantasy_scoring_json,'base',s.base_price_cents,'multiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,'liquidity',s.liquidity_parameter,'change',s.maximum_weekly_change,'min',s.minimum_price_cents,'max',s.maximum_price_cents,'weights',json(s.performance_weights_json)) FROM competition_settings s WHERE s.competition_id=c.id AND s.version=c.active_settings_version)),
  'pool',json((SELECT json_group_array(json_object('playerId',a.id,'position',a.position)) FROM (SELECT p.id,p.position FROM competition_players cp JOIN players p ON p.id=cp.player_id WHERE cp.competition_id=c.id ORDER BY p.id) a)),
- 'scheduleId',(SELECT id FROM schedule_snapshots WHERE season=c.season ORDER BY retrieved_at DESC,id DESC LIMIT 1),
+ 'scheduleId',(SELECT id FROM schedule_snapshots WHERE league=c.league AND season=c.season ORDER BY retrieved_at DESC,id DESC LIMIT 1),
  'tradeCount',(SELECT COUNT(*) FROM trades WHERE competition_id=c.id),'holdingCount',(SELECT COUNT(*) FROM holdings WHERE competition_id=c.id AND quantity>0)) AS body FROM competitions c WHERE c.id=?`;
 interface InitialState {
   status: string;
+  league: League;
+  finalWeek: number;
   season: number;
   startsAt: number;
   endsAt: number;
@@ -46,14 +59,24 @@ export function isCurrentWeek(
   schedule: Parameters<typeof weekSchedule>[0],
   week: number,
   now: number,
+  finalWeek = NFL_FINAL_WEEK,
 ) {
   if (weekSchedule(schedule, week).cutoff > now) return false;
-  return week === 18 || weekSchedule(schedule, week + 1).cutoff > now;
+  return week === finalWeek || weekSchedule(schedule, week + 1).cutoff > now;
 }
-/** D24: `season:week` keys initialization needs for an opening week. */
-export function requiredHistoryWeeks(season: number, openingWeek: number) {
+/** D24: `season:week` keys initialization needs for an opening week. The
+ * previous season's regular season has 18 NFL weeks; for NCAAM it runs to
+ * that season's last week with regular-season games. */
+export function requiredHistoryWeeks(
+  season: number,
+  openingWeek: number,
+  previousFinalWeek = NFL_FINAL_WEEK,
+) {
   return [
-    ...Array.from({ length: 18 }, (_, i) => `${season - 1}:${i + 1}`),
+    ...Array.from(
+      { length: previousFinalWeek },
+      (_, i) => `${season - 1}:${i + 1}`,
+    ),
     ...Array.from({ length: openingWeek - 1 }, (_, i) => `${season}:${i + 1}`),
   ];
 }
@@ -94,11 +117,9 @@ export async function prepareInitialization(
       'An active settings version is required.',
     );
   const pricing: PricingConfig = {
-    weights: [
-      Number(settings.performance_weight_1),
-      Number(settings.performance_weight_2),
-      Number(settings.performance_weight_3),
-    ],
+    weights: (
+      JSON.parse(String(settings.performance_weights_json)) as number[]
+    ).map(Number),
     basePrice: Number(settings.base_price_cents) / 100,
     performanceMultiplier: Number(settings.performance_multiplier),
     alpha: Number(settings.smoothing_alpha),
@@ -111,11 +132,17 @@ export async function prepareInitialization(
   const scoring = JSON.parse(
     String(settings.fantasy_scoring_json),
   ) as ScoringConfig;
-  const schedule = await latestSchedule(db, state.season),
+  const schedule = await latestSchedule(db, state.season, state.league),
     week = weekSchedule(schedule.data, request.week);
+  if (request.week > state.finalWeek)
+    throw new AuthError(
+      409,
+      'INITIALIZATION_UNAVAILABLE',
+      'Choose a regular-season week.',
+    );
   if (
     week.cutoff <= Date.now() &&
-    !isCurrentWeek(schedule.data, request.week, Date.now())
+    !isCurrentWeek(schedule.data, request.week, Date.now(), state.finalWeek)
   )
     throw new AuthError(
       409,
@@ -142,14 +169,22 @@ export async function prepareInitialization(
     );
   // D24: history is every week of the preceding regular season plus every
   // current-season week before the opening week.
-  const required = requiredHistoryWeeks(state.season, request.week);
+  const previousFinalWeek = await previousSeasonFinalWeek(db, state);
+  const required = requiredHistoryWeeks(
+    state.season,
+    request.week,
+    previousFinalWeek,
+  );
   const history: GameHistoryEntry[] = [];
   const seenWeeks = new Set<string>();
-  const historicalIds = state.pool
-    .filter((p) => !request.noHistory.some((n) => n.playerId === p.playerId))
-    .map((p) => p.playerId.replace(/^nflverse:/, ''));
+  const historicalIds = externalIds(
+    state.league,
+    state.pool
+      .filter((p) => !request.noHistory.some((n) => n.playerId === p.playerId))
+      .map((p) => p.playerId),
+  );
   for (const id of request.historyImportIds) {
-    const imported = await readImportHistory(db, id, historicalIds);
+    const imported = await readWeekImport(db, state.league, id, historicalIds);
     const manifest = imported.manifest,
       key = `${manifest.season}:${manifest.week}`;
     if (!required.includes(key) || seenWeeks.has(key))
@@ -161,10 +196,8 @@ export async function prepareInitialization(
     seenWeeks.add(key);
     history.push(...imported.history);
     for (const absent of request.noHistory) {
-      const evidence = imported.records.find(
-        (row) => `nflverse:${row.player.id}` === absent.playerId,
-      );
-      if (evidence && evidence.game !== null)
+      const [externalId] = externalIds(state.league, [absent.playerId]);
+      if (hasGameEvidence(imported, externalId!))
         throw new AuthError(
           409,
           'HISTORY_CONTRADICTION',
@@ -176,9 +209,16 @@ export async function prepareInitialization(
     throw new AuthError(
       409,
       'HISTORY_INCOMPLETE',
-      `Provide all 18 weeks of the ${state.season - 1} regular season${request.week > 1 ? ` and ${state.season} weeks 1 to ${request.week - 1}` : ''}; omitted weeks cannot imply no history.`,
+      `Provide all ${previousFinalWeek} weeks of the ${state.season - 1} regular season${request.week > 1 ? ` and ${state.season} weeks 1 to ${request.week - 1}` : ''}; omitted weeks cannot imply no history.`,
     );
   const id = crypto.randomUUID();
+  // Grouping once keeps initialization linear in the pool and history size.
+  const historyByPlayer = new Map<string, GameHistoryEntry[]>();
+  for (const entry of history) {
+    const group = historyByPlayer.get(entry.playerId);
+    if (group) group.push(entry);
+    else historyByPlayer.set(entry.playerId, [entry]);
+  }
   const snapshot = initializeMarket(
     {
       snapshotId: id,
@@ -191,29 +231,29 @@ export async function prepareInitialization(
           : [state.season - 1],
       eligiblePlayers: state.pool.map((p) => ({
         ...p,
-        history: history.filter((h) => h.playerId === p.playerId),
+        history: historyByPlayer.get(p.playerId) ?? [],
       })),
     },
     pricing,
     scoring,
   );
+  const selected = new Set(
+    snapshot.prices.flatMap((player) =>
+      player.observations.map((observation) => observation.revisionId),
+    ),
+  );
   const result: InitialResult = {
     snapshot,
     // Older preseason games cannot return to the newest-three window. Their
     // complete imports remain immutable; keep only the selected raw history here.
-    history: history.filter((entry) =>
-      snapshot.prices.some((player) =>
-        player.observations.some(
-          (observation) => observation.revisionId === entry.revisionId,
-        ),
-      ),
-    ),
+    history: history.filter((entry) => selected.has(entry.revisionId)),
     request,
     cutoff: week.cutoff,
     expires: scheduleExpiry(schedule.data, week.cutoff),
   };
-  // The full result can exceed D1's 2 MB value limit (migration 0017).
-  const stored = partStatements(
+  // The full result can exceed D1's 2 MB value limit (migration 0017). Its
+  // parts are written first, in bounded batches, under this preview's new ID.
+  const stored = await writeParts(
     db,
     'INITIALIZATION_PREVIEW',
     id,
@@ -233,12 +273,30 @@ export async function prepareInitialization(
           cutoff: result.cutoff,
           expires: result.expires,
           playerCount: snapshot.prices.length,
-          stored: stored.ref,
+          stored,
         }),
       ),
-    ...stored.statements,
   ]);
   return { id, result };
+}
+/** The previous season's last regular-season week, from its stored schedule. */
+export async function previousSeasonFinalWeek(
+  db: D1Database,
+  state: { league: League; season: number },
+) {
+  if (state.league === 'NFL') return NFL_FINAL_WEEK;
+  try {
+    const previous = await latestSchedule(db, state.season - 1, state.league);
+    const week = lastRegularWeek(previous.data);
+    if (week > 0) return week;
+  } catch (error) {
+    if (!(error instanceof AuthError)) throw error;
+  }
+  throw new AuthError(
+    409,
+    'SCHEDULE_REQUIRED',
+    `Upload the ${state.season - 1} schedule so its regular-season weeks are known.`,
+  );
 }
 export async function publishInitialization(
   db: D1Database,
@@ -270,13 +328,16 @@ export async function publishInitialization(
       id,
       row.result_json,
     );
-  const schedule = await latestSchedule(db, state.season),
+  const schedule = await latestSchedule(db, state.season, state.league),
     week = weekSchedule(schedule.data, result.request.week),
     now = Date.now();
   // D27: a market opened after the opening week's cutoff starts locked. It
   // must be the current week; members place D28 orders until it settles.
   const locked = result.cutoff <= now;
-  if (locked && !isCurrentWeek(schedule.data, result.request.week, now))
+  if (
+    locked &&
+    !isCurrentWeek(schedule.data, result.request.week, now, state.finalWeek)
+  )
     throw new AuthError(
       409,
       'INITIALIZATION_UNSAFE',
@@ -297,10 +358,12 @@ export async function publishInitialization(
     period = `first:${id}`,
     guard = crypto.randomUUID();
   // The full body lives in stored parts; the row keeps the fields SQL reads.
-  const body = partStatements(
+  // The parts are written before the guarded batch and keyed by this preview,
+  // so a failed publication leaves nothing a different preview could reuse.
+  const body = await writeParts(
     db,
     'INITIALIZATION',
-    competitionId,
+    `${competitionId}:${id}`,
     JSON.stringify({
       snapshot: result.snapshot,
       history: result.history,
@@ -318,7 +381,7 @@ export async function publishInitialization(
         performanceRating: m.performanceRating,
       })),
     },
-    stored: body.ref,
+    stored: { ...body, owner: `${competitionId}:${id}` },
   });
   // Each bound price list stays well under D1's 2 MB value limit.
   const priceGroups: (typeof result.snapshot.prices)[] = [];
@@ -344,7 +407,6 @@ export async function publishInitialization(
         'INSERT INTO market_initializations(competition_id,settings_version,first_week,body_json) VALUES(?,?,?,?)',
       )
       .bind(competitionId, state.settingsVersion, result.request.week, index),
-    ...body.statements,
     db
       .prepare(
         "INSERT INTO price_versions(id,competition_id,kind,settings_version) VALUES(?,?,'INITIAL',?)",

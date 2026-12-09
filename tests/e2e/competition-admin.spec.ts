@@ -55,6 +55,7 @@ test('creates a draft competition, changes starting cash and builds the pool', a
       expect(route.request().headers()['x-csrf-token']).toBe('admin-csrf');
       expect(route.request().postDataJSON()).toMatchObject({
         name: 'NFL market',
+        league: 'NFL',
         description: 'One portfolio across seasons',
         season: 2026,
         percentileBp: 2500,

@@ -45,6 +45,19 @@ FP = 0.04 * PassYds + 4 * PassTD - 2 * INT + 0.10 * RushYds + 6 * RushTD + 0.50 
 
 The importer must map all credited passing, rushing and receiving two-point conversions, and all applicable lost-fumble categories, without double counting. Confirm field semantics from actual source data in step 5. Negative yards are legitimate. Missing fields and missing rows require validation; a provider null must not silently become a scoring zero. Unlisted bonuses, return scores and defensive scoring are not enabled by this formula.
 
+Men's college basketball (D33) uses the Yahoo formula:
+
+| Statistic | Points per unit |
+| --- | --- |
+| Point | 1 |
+| Rebound | 1.2 |
+| Assist | 1.5 |
+| Steal | 3 |
+| Block | 3 |
+| Turnover | -1 |
+
+FP = Pts + 1.2 * Reb + 1.5 * Ast + 3 * Stl + 3 * Blk - TO. There are no shooting, three-point or double-double terms. Minutes decide participation and pool eligibility but score nothing.
+
 ## Recent rating
 
 For three observations, R = 0.50 * FP_newest + 0.30 * FP_second + 0.20 * FP_third.
@@ -53,7 +66,9 @@ For two observations, renormalize the first two weights: R = (0.50 * FP_newest +
 
 Do not append fabricated zero games to complete the list. Rookies with no eligible history receive the positional median starting valuation. D10 was accepted November 25, 2026: use the ratings of eligible same-position players with at least one observation, excluding zero-history players from the reference cohort. Average the two central ratings for even cohorts. Freeze the eligible pool and positions at initialization; an empty positional cohort blocks initialization for review. Median fallback is not evidence that a player participated in a game.
 
-The reference pricing function assumes three observations. Implement history selection and fallback outside that function, then share the rating calculation with initialization and weekly settlement.
+D33 gives men's college basketball five weights, 5/15, 4/15, 3/15, 2/15 and 1/15, renormalized the same way for shorter histories.
+
+The reference pricing function assumes three observations; the engine takes the window length from the weights. Implement history selection and fallback outside that function, then share the rating calculation with initialization and weekly settlement.
 
 ## Initial prices
 
@@ -79,6 +94,14 @@ The original unguarded division by O is superseded by the bounded, liquidity-flo
 With defaults, the combined unrestricted equation is P_star = [0.75 * P + 0.25 * (10 + 3 * R)] * (1 + 0.20 * D).
 
 In dollar notation, bounds are max(5, 0.85 * P) and min(200, 1.15 * P). Do not clamp T or F independently, and do not round them before computing P_star.
+
+## Live prices (fpm-v2)
+
+Accepted D32 adds formula `fpm-v2`. During an open week, a player's live price is clip(round(P_open * (1 + lambda * D) * 100), lowerLimitCents, upperLimitCents) in cents, where P_open is the week's published opening price in dollars, D uses the week's net shares so far (bought minus sold) with the same max(O, L) denominator, and the limits are the executable cent bounds below, calculated from P_open. A purchase of q shares at net demand n pays the sum of the live prices at n, n + 1, ..., n + q - 1. A sale of q shares receives the sum at n - 1, ..., n - q. Each term is an integer number of cents.
+
+Settlement under `fpm-v2` sets P_close to the live price at the week's final net demand, then F = (1 - alpha) * P_close + alpha * T and P_star = F, with no second demand step. The cent bounds still use the opening price as previousPriceCents. With the reference inputs, P_close is $62.40 and the result is 6452 cents: F is 64.525 in exact arithmetic, but the floating-point value is just below the half cent, so `Math.round` gives 6452.
+
+`fpm-v1` weeks are unchanged. A settlement uses the formula of the settings version its period opened with.
 
 ## Executable rounding
 
@@ -111,6 +134,16 @@ Inputs: previousPriceCents = 6000; fantasy points = [25, 18, 12]; B = 150; S = 5
 | percentageChange | 8.716666666666667% |
 
 The displayed new price is $65.23 and its percentage change is +8.72%. The illustrative simulator's $62.72 fundamental display must not replace the unrounded $62.725 calculation input. The machine-readable fixture is tests/fixtures/pricing-reference.json.
+
+## Basketball reference example
+
+tests/fixtures/basketball-reference.json checks the D33 rules against the engine.
+
+A line of 20 points, 8 rebounds, 5 assists, 2 steals, 1 block and 3 turnovers scores 20 + 9.6 + 7.5 + 6 + 3 - 3 = 43.1 fantasy points.
+
+With five observations of [30, 22, 18, 25, 15], newest first, R = (5 * 30 + 4 * 22 + 3 * 18 + 2 * 25 + 1 * 15) / 15 = 23.8. With only the newest three, the weights become 5/12, 4/12 and 3/12, and R = (150 + 88 + 54) / 12 = 24.333...
+
+Under `fpm-v2`, from an opening price of $60.00 with no net demand, the five-game rating gives T = $81.40, F = 0.75 * 60 + 0.25 * 81.40 = $65.35, and a new price of 6535 cents, inside the 5100 to 6900 cent bounds.
 
 ## Explanation records
 

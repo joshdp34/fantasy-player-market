@@ -106,7 +106,9 @@ it('publishes immutable initial prices and opening ownership from all preceding 
     ),
   ) as Record<string, unknown>;
   expect(index.history).toBeUndefined();
-  expect(index.stored).toEqual({ parts: 1 });
+  // Parts are keyed by the published preview, so a failed publication
+  // leaves nothing another preview could reuse.
+  expect(index.stored).toEqual({ parts: 1, owner: `c:${preview.id}` });
   expect(
     JSON.parse(
       String(

@@ -170,6 +170,15 @@ describe('NFL import protocol', () => {
         retrievedAt: new Date(fixture.manifest.retrievedAt).toISOString(),
       },
     });
+    // Each league reports its own imports.
+    expect(
+      await (
+        await app.request('/api/data-status?league=NCAAM', {}, env())
+      ).json(),
+    ).toEqual({ latest: null });
+    expect(
+      (await app.request('/api/data-status?league=MLB', {}, env())).status,
+    ).toBe(400);
   }, 60000);
 
   it('rejects interrupted uploads and malformed or altered chunks', async () => {

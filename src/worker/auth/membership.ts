@@ -97,7 +97,7 @@ membershipRoutes.use('*', async (c, next) => {
 membershipRoutes.get('/', async (c) => {
   const userId = c.get('session').user.id;
   const memberships = await c.env.DB.prepare(
-    `SELECT c.id,c.name,c.season,c.status AS competition_status,m.status,m.cash_balance_cents,m.joined_at FROM competition_members m JOIN competitions c ON c.id=m.competition_id WHERE m.user_id=? ORDER BY c.season DESC,c.name`,
+    `SELECT c.id,c.name,c.sport,c.league,c.season,c.status AS competition_status,m.status,m.cash_balance_cents,m.joined_at FROM competition_members m JOIN competitions c ON c.id=m.competition_id WHERE m.user_id=? ORDER BY c.season DESC,c.name`,
   )
     .bind(userId)
     .all();

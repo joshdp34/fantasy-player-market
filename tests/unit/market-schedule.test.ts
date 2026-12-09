@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import {
   followingTuesday,
+  lastRegularWeek,
+  publicationTime,
   scheduleExpiry,
   scheduleSchema,
   weekSchedule,
@@ -43,4 +45,49 @@ it('shortens freshness near kickoff and rejects duplicate team assignments', () 
       games: [...data.games, { ...data.games[0], id: 'g2' }],
     }).success,
   ).toBe(false);
+});
+
+it('sets basketball weeks from timed regular-season games only (D33)', () => {
+  const game = (
+    id: string,
+    week: number,
+    kickoffAt: string | null,
+    kind: 'REGULAR' | 'CONFERENCE_TOURNAMENT' | 'POSTSEASON' = 'REGULAR',
+    status: Schedule['games'][number]['status'] = 'SCHEDULED',
+  ) => ({
+    id,
+    week,
+    kind,
+    homeTeam: `h${id}`,
+    awayTeam: `a${id}`,
+    kickoffAt,
+    status,
+  });
+  const data = scheduleSchema.parse({
+    league: 'NCAAM',
+    season: 2026,
+    retrievedAt: '2025-12-01T12:00:00Z',
+    source: 'https://example.test',
+    complete: true,
+    weekOneStartsOn: '2025-11-03',
+    games: [
+      // Week 5 runs from Monday, December 1 in America/Chicago.
+      game('1', 5, '2025-12-01T19:00:00Z', 'REGULAR', 'POSTPONED'),
+      game('2', 5, null),
+      game('3', 5, '2025-12-02T01:00:00Z'),
+      game('4', 5, '2025-12-03T01:00:00Z'),
+      game('5', 6, '2025-12-09T01:00:00Z'),
+      game('6', 7, '2025-12-16T01:00:00Z', 'CONFERENCE_TOURNAMENT'),
+    ],
+  }) as Schedule;
+  const week = weekSchedule(data, 5);
+  expect(week.games.map((g) => g.id)).toEqual(['3', '4']);
+  expect(week.cutoff).toBe(Date.parse('2025-12-02T01:00:00Z'));
+  expect(lastRegularWeek(data)).toBe(6);
+  expect(() => weekSchedule(data, 7)).toThrow();
+  // Publication waits for no Tuesday, and a snapshot lasts 36 hours.
+  expect(publicationTime(data, week.cutoff)).toBe(week.cutoff);
+  expect(scheduleExpiry(data, week.cutoff)).toBe(
+    Date.parse('2025-12-03T00:00:00Z'),
+  );
 });

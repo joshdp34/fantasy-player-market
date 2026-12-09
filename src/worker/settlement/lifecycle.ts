@@ -1,5 +1,6 @@
 import { AuthError } from '../auth/security';
 import { latestSchedule, scheduleExpiry, weekSchedule } from './schedule';
+import type { League } from './league';
 
 export async function refreshMarketDeadline(
   db: D1Database,
@@ -7,10 +8,11 @@ export async function refreshMarketDeadline(
 ) {
   const row = await db
     .prepare(
-      `SELECT p.season,p.id,p.week,p.status,p.closes_at,p.schedule_expires_at FROM competitions c JOIN market_periods p ON p.id=c.current_period_id AND p.competition_id=c.id WHERE c.id=? AND c.status='ACTIVE'`,
+      `SELECT c.league,p.season,p.id,p.week,p.status,p.closes_at,p.schedule_expires_at FROM competitions c JOIN market_periods p ON p.id=c.current_period_id AND p.competition_id=c.id WHERE c.id=? AND c.status='ACTIVE'`,
     )
     .bind(competitionId)
     .first<{
+      league: League;
       season: number;
       id: string;
       week: number;
@@ -31,7 +33,7 @@ export async function refreshMarketDeadline(
     return;
   }
   try {
-    const schedule = await latestSchedule(db, row.season);
+    const schedule = await latestSchedule(db, row.season, row.league);
     const week = weekSchedule(schedule.data, row.week);
     const cutoff = Math.min(row.closes_at, week.cutoff); // Tightening is safe; later moves need explicit approval.
     const expires = scheduleExpiry(schedule.data, cutoff);
@@ -85,10 +87,11 @@ export async function changeMarketState(
   await refreshMarketDeadline(db, competitionId);
   const row = await db
     .prepare(
-      `SELECT p.* FROM competitions c JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id WHERE c.id=? AND c.status='ACTIVE'`,
+      `SELECT c.league,p.* FROM competitions c JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id WHERE c.id=? AND c.status='ACTIVE'`,
     )
     .bind(competitionId)
     .first<{
+      league: League;
       id: string;
       season: number;
       week: number;
@@ -121,7 +124,7 @@ export async function changeMarketState(
   if (action === 'resume') {
     if (row.closes_at <= Date.now()) target = 'LOCKED';
     else {
-      const schedule = await latestSchedule(db, row.season),
+      const schedule = await latestSchedule(db, row.season, row.league),
         week = weekSchedule(schedule.data, row.week);
       cutoff = Math.min(cutoff, week.cutoff);
       expires = scheduleExpiry(
@@ -150,7 +153,7 @@ export async function changeMarketState(
         `INSERT INTO market_operation_guards(id,passed) VALUES(?,CASE WHEN EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin')
       AND EXISTS(SELECT 1 FROM market_periods p JOIN competitions c ON c.current_period_id=p.id AND c.id=p.competition_id WHERE p.id=? AND p.status=? AND c.status='ACTIVE' AND p.closes_at>CAST(unixepoch('subsec')*1000 AS INTEGER))
       AND (?<>'OPEN' OR (?>CAST(unixepoch('subsec')*1000 AS INTEGER) AND ?>CAST(unixepoch('subsec')*1000 AS INTEGER)
-        AND ?=(SELECT id FROM schedule_snapshots WHERE season=? ORDER BY retrieved_at DESC,id DESC LIMIT 1))) THEN 1 ELSE 0 END)`,
+        AND ?=(SELECT id FROM schedule_snapshots WHERE league=? AND season=? ORDER BY retrieved_at DESC,id DESC LIMIT 1))) THEN 1 ELSE 0 END)`,
       )
       .bind(
         id,
@@ -161,6 +164,7 @@ export async function changeMarketState(
         cutoff,
         expires,
         scheduleId,
+        row.league,
         row.season,
       ),
     db

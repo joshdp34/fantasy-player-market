@@ -17,12 +17,20 @@ import {
   type TradePage,
   type Rankings,
 } from '../api/participant';
+import { ColumnHeading } from '../components/ColumnHeading';
+import { nextSort, sortRows, type TableSort } from '../table-sort';
 import { DataFreshness } from '../components/DataFreshness';
 import { HistoryChart } from '../components/HistoryChart';
 import { PriceCalculator } from '../components/PriceCalculator';
 import { PlayerResearch, PlayerMarket } from './PlayerResearch';
 import { RankingTable } from './Rankings';
-import { returnReason } from '../api/participant';
+import {
+  returnReason,
+  seasonLabel,
+  sportOf,
+  teamLabel,
+} from '../api/participant';
+import { RecentPoints } from '../components/RecentPoints';
 
 interface Bundle {
   market: Market;
@@ -154,6 +162,7 @@ export function Participant({
   }, [load]);
   const member = memberships.find((m) => m.id === competitionId)!;
   const market = data?.market;
+  const sport = sportOf(market?.league);
   const serverNow = data ? now + data.market.serverNow - data.receivedAt : now;
   const expired =
     market &&
@@ -194,7 +203,10 @@ export function Participant({
     <section className="page-section participant">
       <div className="participant-heading">
         <div>
-          <p className="eyebrow">{member.season} / Virtual player market</p>
+          <p className="eyebrow">
+            {seasonLabel(member.league, member.season)} / {sport.name} player
+            market
+          </p>
           <h1>
             {playerId ? 'Player research' : (titles[view] ?? 'Page not found')}
           </h1>
@@ -237,7 +249,8 @@ export function Participant({
           {market && status === 'OFFSEASON' && (
             <span>
               {' '}
-              {market.season} season complete · Prices hold until next season
+              {seasonLabel(market.league, market.season)} season complete ·
+              Prices hold until next season
             </span>
           )}
           {market && status !== 'OFFSEASON' && (
@@ -305,13 +318,14 @@ export function Participant({
               {orderable && (
                 <p className="notice" role="status">
                   Week {market!.week} is locked while its games are played.
-                  Choose a player to place an order. Orders fill at next week's
-                  opening prices when this week settles.
+                  Choose a player to place an order. Orders fill after this week
+                  settles, starting from next week's opening prices.
                 </p>
               )}
               <PlayerMarket
                 competitionId={competitionId}
                 players={data.market.prices}
+                league={data.market.league}
               />
             </>
           ) : view === 'portfolio' ? (
@@ -330,21 +344,26 @@ export function Participant({
               <section className="work-card">
                 <h2>One portfolio for the season</h2>
                 <p>
-                  Trade whole shares at published prices before the server
-                  cutoff. Your starting virtual cash is{' '}
+                  Trade whole shares before the server cutoff.{' '}
+                  {data.market.formulaVersion === 'fpm-v2'
+                    ? `Until the week's first ${sport.gameStart}, each trade moves its player's price: buying raises it and selling lowers it, by up to 15% a week.`
+                    : 'This week trades at published prices; demand changes the price when the week settles.'}{' '}
+                  Your starting virtual cash is{' '}
                   {money(data.portfolio.startingCashCents)}. Cash and shares
-                  carry forward each week until the season ends after week 18.
-                  Late entrants join the overall standings; weekly and four-week
-                  returns require full periods after joining.
+                  carry forward each week until the season ends after week{' '}
+                  {data.market.finalWeek ?? 18}. Late entrants join the overall
+                  standings; weekly and four-week returns require full periods
+                  after joining.
                 </p>
                 <p>
                   Between a week's cutoff and its settlement, you can place
-                  orders. They fill at the next week's opening prices.
+                  orders. They fill after the week settles, oldest first,
+                  starting from the next week's opening prices.
                 </p>
                 <p>
-                  Delayed games keep the market locked. Canceled games require
-                  an administrator resolution. Publication on Tuesday or later
-                  opens the next market when its cutoff has not passed.
+                  {sport.publication === 'TUESDAY'
+                    ? 'Delayed games keep the market locked. Canceled games require an administrator resolution. Publication on Tuesday or later opens the next market when its cutoff has not passed.'
+                    : `A week's cutoff is its first scheduled regular-season ${sport.gameStart}; postponed and canceled games do not count. Once every game is final, publication opens the next week at once, and conference tournament and postseason games are not scored.`}
                 </p>
                 <p>
                   <Link to="/rules">Read the general trading rules</Link>.
@@ -353,12 +372,16 @@ export function Participant({
               <PriceCalculator
                 pricing={data.market.pricing}
                 scoring={data.market.scoring}
+                league={data.market.league}
               />
             </>
           ) : (
             <p>This competition page does not exist.</p>
           )}
-          <DataFreshness refreshToken={data.receivedAt} />
+          <DataFreshness
+            refreshToken={data.receivedAt}
+            league={data.market.league}
+          />
         </>
       )}
     </section>
@@ -438,7 +461,7 @@ function Dashboard({ data, userId }: { data: Bundle; userId: string }) {
                       <span>
                         {p.name}
                         <small>
-                          {p.position} · {p.team ?? 'No team'}
+                          {p.position} · {teamLabel(p)}
                         </small>
                       </span>
                       <span>{percent(p.changePercent)}</span>
@@ -470,9 +493,62 @@ function Dashboard({ data, userId }: { data: Bundle; userId: string }) {
     </>
   );
 }
+const PORTFOLIO_COLUMNS = [
+  [
+    'name',
+    'Player',
+    'A player you own shares in. Select a name to see research and trade.',
+  ],
+  ['team', 'Team', "The player's current team."],
+  ['quantity', 'Shares', 'How many shares of this player you own.'],
+  [
+    'averageCostCents',
+    'Average cost',
+    'What you paid per share, on average, for the shares you still own. Selling part of a position keeps this average.',
+  ],
+  [
+    'priceCents',
+    'Price',
+    "The published price used to value your portfolio: this week's opening price. It updates when the week settles.",
+  ],
+  ['valueCents', 'Value', 'Shares times price.'],
+  [
+    'unrealizedGainCents',
+    'Unrealized gain',
+    'Value minus what you paid for the shares you still own. It becomes a realized gain when you sell.',
+  ],
+  [
+    'unrealizedReturnPercent',
+    'Return',
+    'Unrealized gain as a percentage of what you paid for these shares.',
+  ],
+  [
+    'allocationPercent',
+    'Allocation',
+    'This position as a share of your total portfolio value, including cash. A purchase cannot take one player above 20%.',
+  ],
+] as const;
+type HoldingKey = (typeof PORTFOLIO_COLUMNS)[number][0];
 function PortfolioView({ data, userId }: { data: Bundle; userId: string }) {
   const p = data.portfolio,
     largest = [...p.holdings].sort((a, b) => b.valueCents - a.valueCents)[0];
+  const [sort, setSort] = useState<TableSort<HoldingKey>>({
+    key: 'unrealizedReturnPercent',
+    direction: 'descending',
+  });
+  // Team and recent games come from the market rows, which use the same
+  // published price version as the portfolio.
+  const players = new Map(data.market.prices.map((m) => [m.playerId, m]));
+  const team = (playerId: string) => {
+    const player = players.get(playerId);
+    return player ? teamLabel(player) : 'No team';
+  };
+  const holdings = sortRows(
+    p.holdings,
+    (h) => (sort.key === 'team' ? team(h.playerId) : h[sort.key]),
+    sort.direction,
+    (a, b) => a.name.localeCompare(b.name),
+  );
   return (
     <>
       <Metrics data={data} userId={userId} />
@@ -540,35 +616,40 @@ function PortfolioView({ data, userId }: { data: Bundle; userId: string }) {
               </caption>
               <thead>
                 <tr>
-                  {[
-                    'Player',
-                    'Shares',
-                    'Average cost',
-                    'Price',
-                    'Value',
-                    'Unrealized gain',
-                    'Return',
-                    'Allocation',
-                  ].map((h) => (
-                    <th scope="col" key={h}>
-                      {h}
-                    </th>
+                  {PORTFOLIO_COLUMNS.map(([key, label, description]) => (
+                    <ColumnHeading
+                      key={key}
+                      label={label}
+                      description={description}
+                      sort={{
+                        direction: sort.key === key ? sort.direction : null,
+                        onSort: () =>
+                          setSort((s) =>
+                            nextSort(s, key, key === 'name' || key === 'team'),
+                          ),
+                      }}
+                    />
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {p.holdings.map((h) => (
+                {holdings.map((h) => (
                   <tr key={h.playerId}>
                     <th scope="row">
-                      <Link
-                        to={path(
-                          data.market.competitionId,
-                          `players/${encodeURIComponent(h.playerId)}`,
-                        )}
+                      <RecentPoints
+                        games={players.get(h.playerId)?.recentGames}
                       >
-                        {h.name}
-                      </Link>
+                        <Link
+                          to={path(
+                            data.market.competitionId,
+                            `players/${encodeURIComponent(h.playerId)}`,
+                          )}
+                        >
+                          {h.name}
+                        </Link>
+                      </RecentPoints>
                     </th>
+                    <td>{team(h.playerId)}</td>
                     <td>{h.quantity}</td>
                     <td>{money(h.averageCostCents)}</td>
                     <td>{money(h.priceCents)}</td>

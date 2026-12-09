@@ -105,7 +105,7 @@ export async function openNextSeason(
       AND EXISTS(SELECT 1 FROM competitions c JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id
         JOIN price_versions v ON v.competition_id=c.id AND v.id=c.active_price_version_id AND v.status='PUBLISHED' AND v.market_period_id=p.id
         WHERE c.id=? AND c.continuous=1 AND c.status='ACTIVE' AND c.season=? AND c.active_settings_version=? AND p.id=? AND p.status='COMPLETED' AND p.week=18)
-      AND ?=(SELECT id FROM schedule_snapshots WHERE season=? ORDER BY retrieved_at DESC,id DESC LIMIT 1)
+      AND ?=(SELECT id FROM schedule_snapshots WHERE league='NFL' AND season=? ORDER BY retrieved_at DESC,id DESC LIMIT 1)
       AND ?>CAST(unixepoch('subsec')*1000 AS INTEGER) AND ?>CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 1 ELSE 0 END)`,
         )
         .bind(

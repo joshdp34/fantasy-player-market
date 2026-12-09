@@ -197,7 +197,7 @@ it('serves published player research without exposing current demand or staged h
       { observation: { fantasyPoints: 20 }, stats: { passing_yards: 500 } },
       { observation: { fantasyPoints: 20 }, stats: { passing_yards: 500 } },
     ],
-    game: { awayTeam: 'PIT', homeTeam: 'NYJ', status: 'SCHEDULED' },
+    games: [{ awayTeam: 'PIT', homeTeam: 'NYJ', status: 'SCHEDULED' }],
   });
   await trade('buy', 1, `price:${preview.id}`);
   expect(await (await call('a/market')).json()).toMatchObject({

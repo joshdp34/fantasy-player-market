@@ -8,7 +8,9 @@ beforeEach(async () => {
   f = await tradingDatabase();
   await f.run("UPDATE users SET role='admin' WHERE id='alice'");
   // D27 allows one NFL competition per season; keep the helper's two
-  // isolation competitions out of the way of the creation route.
+  // isolation competitions out of the way of the creation route. The league
+  // is fixed once a competition exists, so this fixture lifts that guard.
+  await f.run('DROP TRIGGER competition_league_fixed');
   await f.run("UPDATE competitions SET league='TEST' WHERE id IN ('a','b')");
   await f.run(
     "INSERT INTO players(id,external_player_id,display_name,position,status) VALUES('nflverse:te','te','Tight End','TE','ACTIVE'),('nflverse:k','k','Kicker','K','ACTIVE'),('nflverse:cut','cut','Released Back','RB','RELEASED')",
@@ -93,7 +95,7 @@ it('creates one draft NFL competition per season with default pricing', async ()
       minimumPriceCents: 500,
       maximumPriceCents: 20000,
       maximumShares: 50,
-      formulaVersion: 'fpm-v1',
+      formulaVersion: 'fpm-v2',
     }),
   ]);
   expect(
@@ -151,6 +153,8 @@ it('builds the draft pool from eligible imported players only', async () => {
 });
 
 it('versions starting-cash changes and keeps the rest of the settings', async () => {
+  // Settings are checked against the league, so give a back its real one.
+  await f.run("UPDATE competitions SET league='NFL' WHERE id='a'");
   const before = await f.first(
     "SELECT active_settings_version AS v FROM competitions WHERE id='a'",
   );
@@ -166,13 +170,14 @@ it('versions starting-cash changes and keeps the rest of the settings', async ()
   });
   const rows = await f.db
     .prepare(
-      "SELECT version,starting_cash_percentile_bp AS bp,starting_cash_minimum_population AS pop,base_price_cents,fantasy_scoring_json FROM competition_settings WHERE competition_id='a' ORDER BY version",
+      "SELECT version,starting_cash_percentile_bp AS bp,starting_cash_minimum_population AS pop,base_price_cents,fantasy_scoring_json,performance_weights_json FROM competition_settings WHERE competition_id='a' ORDER BY version",
     )
     .all<Record<string, unknown>>();
   const [old, next] = rows.results.slice(-2);
   expect(next).toMatchObject({ version: version + 1, bp: 1000, pop: 1 });
   expect(next!.base_price_cents).toBe(old!.base_price_cents);
   expect(next!.fantasy_scoring_json).toBe(old!.fantasy_scoring_json);
+  expect(next!.performance_weights_json).toBe('[0.5,0.3,0.2]');
   // Market periods keep the version they froze.
   expect(
     await f.first(

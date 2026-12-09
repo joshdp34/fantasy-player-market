@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, path, type Membership, type Session } from '../api/participant';
+import {
+  api,
+  path,
+  seasonLabel,
+  sportOf,
+  type Membership,
+  type Session,
+} from '../api/participant';
+
 import { Participant } from './Participant';
 
 export function Competitions({
@@ -106,8 +114,8 @@ export function Competitions({
                   to={path(m.id, view)}
                 >
                   <span className="eyebrow">
-                    {m.season} season ·{' '}
-                    {m.status === 'SUSPENDED' ? 'Read only' : 'Member'}
+                    {sportOf(m.league).name} · {seasonLabel(m.league, m.season)}{' '}
+                    season · {m.status === 'SUSPENDED' ? 'Read only' : 'Member'}
                   </span>
                   <strong>{m.name}</strong>
                   <span>Open {view} →</span>

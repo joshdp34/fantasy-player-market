@@ -2,6 +2,12 @@ import { AuthError } from '../auth/security';
 import { prepareSettlement } from './service';
 import { refreshMarketDeadline } from './lifecycle';
 import { fillPendingOrders } from '../trading/orders';
+import {
+  dispatchScheduleRefresh,
+  type DispatchConfig,
+  type DispatchStatus,
+} from './dispatch';
+import { importSchemaSql } from './league';
 
 // Preparation reads every settlement input, so a tick attempts it only when the
 // result could differ from the last attempt. Hourly rechecks cover inputs that
@@ -9,7 +15,10 @@ import { fillPendingOrders } from '../trading/orders';
 const RECHECK_MS = 60 * 60 * 1000;
 
 /** Every tick advances a bounded number of periods. Cron never publishes prices. */
-export async function runMarketJobs(db: D1Database) {
+export async function runMarketJobs(
+  db: D1Database,
+  dispatch: DispatchConfig = {},
+) {
   const competitions = await db
     .prepare(
       "SELECT id FROM competitions WHERE status='ACTIVE' AND current_period_id IS NOT NULL ORDER BY id",
@@ -39,17 +48,22 @@ export async function runMarketJobs(db: D1Database) {
         .run();
     }
   }
+  // A failed start is recorded and retried; it never stops the market job.
+  const scheduleRefresh: DispatchStatus = await dispatchScheduleRefresh(
+    db,
+    dispatch,
+  ).catch(() => 'FAILED' as const);
   const startedAt = Date.now();
   const periods = await db
     .prepare(
       `SELECT due.competition_id,due.id,due.inputs FROM (
       SELECT c.id AS competition_id,p.id,j.status,j.updated_at,json_extract(j.checkpoint_json,'$.inputs') AS attempted,
         (SELECT COUNT(*)||':'||COALESCE(MAX(di.completed_at),0) FROM data_imports di WHERE di.status='COMPLETE')
-          ||':'||COALESCE((SELECT ss.id FROM schedule_snapshots ss WHERE ss.season=p.season ORDER BY ss.retrieved_at DESC,ss.id DESC LIMIT 1),'') AS inputs
+          ||':'||COALESCE((SELECT ss.id FROM schedule_snapshots ss WHERE ss.league=c.league AND ss.season=p.season ORDER BY ss.retrieved_at DESC,ss.id DESC LIMIT 1),'') AS inputs
       FROM competitions c JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id
       LEFT JOIN job_checkpoints j ON j.id='market-job:'||p.id
       WHERE c.status='ACTIVE' AND p.status IN ('LOCKED','SETTLING')
-        AND EXISTS(SELECT 1 FROM data_imports di WHERE di.status='COMPLETE' AND di.schema_version='fpm-nflverse-v1'
+        AND EXISTS(SELECT 1 FROM data_imports di WHERE di.status='COMPLETE' AND di.schema_version=${importSchemaSql('c.league')}
           AND json_extract(di.manifest_json,'$.season')=p.season AND json_extract(di.manifest_json,'$.week')=p.week)) due
     WHERE due.status IS NULL OR due.status='RUNNING' OR due.attempted IS NOT due.inputs OR due.updated_at<=?
     ORDER BY COALESCE(due.updated_at,0),due.id LIMIT 5`,
@@ -96,5 +110,6 @@ export async function runMarketJobs(db: D1Database) {
     checked: competitions.results.length,
     processed: periods.results.length,
     refreshFailures,
+    scheduleRefresh,
   };
 }

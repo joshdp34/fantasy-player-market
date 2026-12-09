@@ -48,13 +48,22 @@ export interface ScoredObservation {
   readonly contributions: ReturnType<typeof scoreStats>['contributions'] | null;
 }
 
-/** Input must be a complete per-player schedule with one frozen source revision per game. */
+/**
+ * Input must be a complete per-player schedule with one frozen source revision
+ * per game. Returns the newest `count` eligible observations, newest first;
+ * pass the rating weights' length (three for the NFL, five for D33).
+ */
 export function selectObservations(
   entries: readonly GameHistoryEntry[],
   scope: HistoryScope,
   scoring: ScoringConfig = DEFAULT_SCORING,
+  count: number = DEFAULT_PRICING.weights.length,
 ): ScoredObservation[] {
   validateScoring(scoring);
+  requireCondition(
+    Number.isSafeInteger(count) && count > 0,
+    'The observation count must be a positive whole number',
+  );
   identifier(scope.playerId, 'playerId');
   requireCondition(
     Array.isArray(scope.seasons) &&
@@ -162,7 +171,7 @@ export function selectObservations(
           timestamp(a.kickoffAt, 'kickoffAt') ||
         a.gameId.localeCompare(b.gameId),
     )
-    .slice(0, 3);
+    .slice(0, count);
 }
 
 export function rateObservations(

@@ -1,3 +1,4 @@
+import type { PricingConfig } from '../../shared/engine/pricing';
 import type { TradeExecution, TradeScope } from '../../shared/trading-contract';
 
 export interface TradingState {
@@ -23,11 +24,19 @@ export interface TradingState {
   sellEnabled: number | null;
   playerStatus: string | null;
   priceCents: number | null;
+  /** fpm-v2 (D32) prices move with each trade; fpm-v1 trades at priceCents. */
+  formulaVersion?: string | null;
+  pricing?: PricingConfig | null;
+  /** This period's opening ownership and net shares bought, for live prices. */
+  openingShares?: number | null;
+  netShares?: number | null;
   holdings: {
     playerId: string;
     quantity: number;
     basisCents: number;
     priceCents: number | null;
+    openingShares?: number | null;
+    netShares?: number | null;
   }[];
 }
 
@@ -39,12 +48,21 @@ const snapshotSql = `SELECT json_patch(json_object(
   'periodId',p.id,'periodStatus',p.status,'opensAt',p.opens_at,'closesAt',p.closes_at,'scheduleExpiresAt',p.schedule_expires_at,
   'priceVersionId',c.active_price_version_id,'openingPriceVersionId',p.opening_price_version_id,
   'priceStatus',v.status,'settingsVersion',p.settings_version,
-  'maxShares',s.maximum_shares_per_player,'maxConcentration',s.maximum_concentration,'feeRate',s.transaction_fee_rate
+  'maxShares',s.maximum_shares_per_player,'maxConcentration',s.maximum_concentration,'feeRate',s.transaction_fee_rate,
+  'formulaVersion',s.formula_version,
+  'pricing',CASE WHEN s.formula_version='fpm-v2' THEN json_object('weights',json(s.performance_weights_json),
+    'basePrice',s.base_price_cents/100.0,'performanceMultiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,
+    'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0) END
   ),json_object('playerId',cp.player_id,'tradeable',cp.is_tradeable,'buyEnabled',cp.buy_enabled,'sellEnabled',cp.sell_enabled,
   'playerStatus',athlete.status,'priceCents',mp.final_price_cents,
-  'holdings',json((SELECT json_group_array(json_object('playerId',owned.player_id,'quantity',owned.quantity,'basisCents',owned.total_cost_basis_cents,'priceCents',owned.final_price_cents))
-    FROM (SELECT h.player_id,h.quantity,h.total_cost_basis_cents,hp.final_price_cents FROM holdings h
+  'openingShares',(SELECT quantity FROM period_opening_ownership WHERE competition_id=c.id AND market_period_id=p.id AND player_id=cp.player_id),
+  'netShares',(SELECT shares_bought-shares_sold FROM period_player_demand WHERE competition_id=c.id AND market_period_id=p.id AND player_id=cp.player_id),
+  'holdings',json((SELECT json_group_array(json_object('playerId',owned.player_id,'quantity',owned.quantity,'basisCents',owned.total_cost_basis_cents,'priceCents',owned.final_price_cents,
+    'openingShares',owned.opening,'netShares',owned.net))
+    FROM (SELECT h.player_id,h.quantity,h.total_cost_basis_cents,hp.final_price_cents,oo.quantity AS opening,d.shares_bought-d.shares_sold AS net FROM holdings h
       LEFT JOIN market_prices hp ON hp.competition_id=h.competition_id AND hp.player_id=h.player_id AND hp.price_version_id=c.active_price_version_id
+      LEFT JOIN period_opening_ownership oo ON oo.competition_id=h.competition_id AND oo.market_period_id=p.id AND oo.player_id=h.player_id
+      LEFT JOIN period_player_demand d ON d.competition_id=h.competition_id AND d.market_period_id=p.id AND d.player_id=h.player_id
       WHERE h.competition_id=c.id AND h.user_id=m.user_id AND h.quantity>0 ORDER BY h.player_id) owned))
 )) AS snapshot
 FROM competitions c JOIN competition_members m ON m.competition_id=c.id AND m.user_id=?
@@ -102,7 +120,8 @@ export function tradeStatements(
   db: D1Database,
   scope: TradeScope,
   input: TradeExecution,
-  // Null only for D28 order fills, which were authorized when placed.
+  // Null only for D28 order fills, authorized when placed, and the operator's
+  // simulated-user script (D31), which checks users.is_sim in the same batch.
   sessionHash: string | null,
   snapshot: string,
   fingerprint: string,

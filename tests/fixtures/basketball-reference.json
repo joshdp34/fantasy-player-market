@@ -1,0 +1,61 @@
+{
+  "id": "d33-basketball-reference",
+  "source": "docs/DECISIONS.md D33 and its item 1",
+  "scoring": {
+    "stats": {
+      "points": 20,
+      "rebounds": 8,
+      "assists": 5,
+      "steals": 2,
+      "blocks": 1,
+      "turnovers": 3
+    },
+    "expected": {
+      "contributions": {
+        "points": 20,
+        "rebounds": 9.6,
+        "assists": 7.5,
+        "steals": 6,
+        "blocks": 3,
+        "turnovers": -3
+      },
+      "fantasyPoints": 43.1
+    }
+  },
+  "rating": {
+    "weightNumerators": [5, 4, 3, 2, 1],
+    "weightDenominator": 15,
+    "fiveGames": {
+      "fantasyPointsNewestFirst": [30, 22, 18, 25, 15],
+      "expectedRating": 23.8
+    },
+    "threeGames": {
+      "fantasyPointsNewestFirst": [30, 22, 18],
+      "expectedWeightNumerators": [5, 4, 3],
+      "expectedWeightDenominator": 12,
+      "expectedRating": 24.333333333333332
+    }
+  },
+  "weekly": {
+    "formulaVersion": "fpm-v2",
+    "input": {
+      "previousPriceCents": 6000,
+      "fantasyPointsNewestFirst": [30, 22, 18, 25, 15],
+      "sharesBought": 0,
+      "sharesSold": 0,
+      "startingSharesOutstanding": 500
+    },
+    "expected": {
+      "performanceRating": 23.8,
+      "targetPrice": 81.4,
+      "fundamentalPrice": 65.35,
+      "lowerLimitCents": 5100,
+      "upperLimitCents": 6900,
+      "finalPriceCents": 6535
+    }
+  },
+  "comparison": {
+    "integerFields": "exact",
+    "floatingPointAbsoluteTolerance": 1e-10
+  }
+}

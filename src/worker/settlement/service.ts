@@ -12,7 +12,7 @@ import {
   readMarketState,
   type MarketState,
 } from './inputs';
-import { partStatements, readParts, type StoredRef } from '../db/parts';
+import { readParts, writeParts, type StoredRef } from '../db/parts';
 import { calculateSettlement, type SettlementResult } from './calculate';
 import { scheduleExpiry, weekSchedule } from './schedule';
 
@@ -108,12 +108,19 @@ function portfolioChunk(
     .bind(competitionId, version, JSON.stringify(rows));
 }
 
+/** Rows staged per batch. A price row with its observations is about 1.5 KB. */
+const PRICE_ROWS = 100,
+  PORTFOLIO_ROWS = 200;
+/** A request stops starting new batches after this long; the next request or
+ * market job continues from the stored checkpoint. */
+const PREPARE_BUDGET_MS = 10_000;
+
 /** Bounded preparation; repeated Cron/API calls continue the stored checkpoint. */
 export async function prepareSettlement(
   db: D1Database,
   competitionId: string,
   periodId: string,
-  maxBatches = 2,
+  maxBatches = 1_000,
 ) {
   const published = await db
     .prepare(
@@ -134,20 +141,22 @@ export async function prepareSettlement(
       .first<{ id: string }>();
     if (!existing) {
       const result = await calculateSettlement(db, input.state);
-      lease = await renewSettlementLease(db, lease);
+      // The result's parts are written first, in bounded batches, under the new
+      // run ID; they are read only after the guarded batch below commits.
       const id = crypto.randomUUID(),
-        stored = partStatements(
+        stored = await writeParts(
           db,
           'SETTLEMENT_RESULT',
           id,
           JSON.stringify(result),
-        ),
-        guard = currentInputGuard(
-          db,
-          competitionId,
-          periodId,
-          input.serialized,
         );
+      lease = await renewSettlementLease(db, lease);
+      const guard = currentInputGuard(
+        db,
+        competitionId,
+        periodId,
+        input.serialized,
+      );
       await leasedSettlementBatch(db, lease, [
         guard.statement,
         db
@@ -166,13 +175,7 @@ export async function prepareSettlement(
           .prepare(
             'INSERT INTO settlement_inputs(run_id,state_json,result_json,created_at) VALUES(?,?,?,?)',
           )
-          .bind(
-            id,
-            input.serialized,
-            JSON.stringify({ stored: stored.ref }),
-            Date.now(),
-          ),
-        ...stored.statements,
+          .bind(id, input.serialized, JSON.stringify({ stored }), Date.now()),
         db
           .prepare(
             "INSERT INTO price_versions(id,competition_id,kind,market_period_id,settlement_run_id,settings_version) VALUES(?,?,'SETTLEMENT',?,?,?)",
@@ -193,14 +196,23 @@ export async function prepareSettlement(
       ]);
       existing = { id };
     }
-    for (let batch = 0; batch < maxBatches; batch++) {
-      const run = await getSettlement(db, competitionId, existing.id);
-      if (run.status === 'READY') break;
-      const result = JSON.parse(run.result_json) as SettlementResult;
-      const progress = JSON.parse(run.checkpoint_json) as {
-        stage: 'PRICES' | 'PORTFOLIOS' | 'READY';
-        offset: number;
-      };
+    // The run and its result are read once per request. Each batch still
+    // compares the current inputs, and the lease fences other preparers.
+    const run = await getSettlement(db, competitionId, existing.id);
+    const result = JSON.parse(run.result_json) as SettlementResult;
+    const progress = JSON.parse(run.checkpoint_json) as {
+      stage: 'PRICES' | 'PORTFOLIOS' | 'READY';
+      offset: number;
+    };
+    const deadline = Date.now() + PREPARE_BUDGET_MS;
+    for (
+      let batch = 0;
+      batch < maxBatches &&
+      run.status !== 'READY' &&
+      progress.stage !== 'READY' &&
+      (batch === 0 || Date.now() < deadline);
+      batch++
+    ) {
       const guard = currentInputGuard(
         db,
         competitionId,
@@ -209,7 +221,10 @@ export async function prepareSettlement(
       );
       const writes: D1PreparedStatement[] = [];
       if (progress.stage === 'PRICES') {
-        const rows = result.prices.slice(progress.offset, progress.offset + 20);
+        const rows = result.prices.slice(
+          progress.offset,
+          progress.offset + PRICE_ROWS,
+        );
         writes.push(...priceChunk(db, competitionId, `price:${run.id}`, rows));
         progress.offset += rows.length;
         if (progress.offset === result.prices.length) {
@@ -219,7 +234,7 @@ export async function prepareSettlement(
       } else if (progress.stage === 'PORTFOLIOS') {
         const rows = result.portfolios.slice(
           progress.offset,
-          progress.offset + 50,
+          progress.offset + PORTFOLIO_ROWS,
         );
         if (rows.length)
           writes.push(
@@ -267,7 +282,7 @@ async function publishBatch(
     throw new AuthError(
       409,
       'PUBLICATION_TOO_EARLY',
-      'Publication opens on Tuesday in America/Chicago, after final data is complete.',
+      'NFL publication opens on Tuesday in America/Chicago, after final data is complete.',
     );
   const nextGames = result.next
     ? weekSchedule(state.schedule!.data, result.next.week).games
@@ -347,7 +362,7 @@ async function publishBatch(
           state.periodNumber + 1,
           state.season,
           result.next.week,
-          state.settingsVersion,
+          state.activeSettingsVersion,
           Math.min(now, result.next.cutoff - 1),
           result.next.cutoff,
           version,

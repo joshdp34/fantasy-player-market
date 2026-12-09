@@ -54,6 +54,7 @@
         "ENVIRONMENT": "production",
         "DEMO_DATA": "false",
         "AUTH_BYPASS": "false",
+        "SCHEDULE_REPOSITORY": "joshdp34/fantasy-player-market",
       },
       "d1_databases": [
         {

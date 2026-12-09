@@ -16,6 +16,8 @@ interface Intent {
   priceVersionId: string;
   quantity: number;
   idempotencyKey: string;
+  /** D32: the previewed cost or proceeds, so the trade cannot fill worse. */
+  limitAmountCents?: number;
 }
 function restore(
   key: string,
@@ -32,7 +34,10 @@ function restore(
       !Number.isSafeInteger(value.quantity) ||
       value.quantity < 1 ||
       typeof value.idempotencyKey !== 'string' ||
-      !value.idempotencyKey
+      !value.idempotencyKey ||
+      (value.limitAmountCents !== undefined &&
+        (!Number.isSafeInteger(value.limitAmountCents) ||
+          value.limitAmountCents < 1))
     )
       throw new Error();
     return { intent: value, error: '' };
@@ -46,6 +51,7 @@ function restore(
 }
 const resolvedCodes = new Set([
   'STALE_PRICE',
+  'PRICE_CHANGED',
   'MARKET_CLOSED',
   'PLAYER_UNAVAILABLE',
   'INSUFFICIENT_CASH',
@@ -67,6 +73,8 @@ export function TradeForm({
   player,
   version,
   blocked,
+  live = false,
+  gameStart = 'kickoff',
   onRefresh,
 }: {
   competitionId: string;
@@ -74,6 +82,10 @@ export function TradeForm({
   player: Player;
   version: string;
   blocked: string;
+  /** D32: the price moves with each trade until the first game starts. */
+  live?: boolean;
+  /** The sport's word for a game's start: kickoff or tip-off. */
+  gameStart?: string;
   onRefresh: () => Promise<void>;
 }) {
   const key = `fpm-trade:${JSON.stringify([session.user!.id, competitionId, player.playerId])}`;
@@ -140,6 +152,9 @@ export function TradeForm({
       priceVersionId: version,
       quantity: preview!.quantity,
       idempotencyKey: crypto.randomUUID(),
+      ...(preview!.livePricing && preview!.amountCents !== null
+        ? { limitAmountCents: preview!.amountCents }
+        : {}),
     };
     lock.current = true;
     setBusy(true);
@@ -207,10 +222,18 @@ export function TradeForm({
     <section className="work-card trade-card" aria-labelledby="trade-title">
       <p className="eyebrow">Virtual shares</p>
       <h2 id="trade-title">Place a trade</h2>
-      <p>
-        Posted share price: {money(player.priceCents)}. No real money is
-        involved.
-      </p>
+      {live ? (
+        <p>
+          Current share price: {money(player.priceCents)}. Each trade moves the
+          price until the week's first {gameStart}, and a larger order pays a
+          little more for each share it adds. No real money is involved.
+        </p>
+      ) : (
+        <p>
+          Posted share price: {money(player.priceCents)}. No real money is
+          involved.
+        </p>
+      )}
       {recovery.error && <p role="alert">{recovery.error}</p>}
       {pending ? (
         <div className="trade-confirm">
@@ -286,9 +309,22 @@ export function TradeForm({
                 <h3>
                   Review your {preview.side === 'BUY' ? 'purchase' : 'sale'}
                 </h3>
-                <p>
-                  {preview.quantity} shares at {money(preview.priceCents)} each.
-                </p>
+                {preview.livePricing ? (
+                  <p>
+                    {preview.quantity} shares at an average of{' '}
+                    {money(preview.priceCents)} each. The price becomes{' '}
+                    {money(preview.nextQuoteCents)} after this trade. If other
+                    trades move it before you confirm, this trade stops instead
+                    of{' '}
+                    {preview.side === 'BUY' ? 'costing more' : 'returning less'}
+                    .
+                  </p>
+                ) : (
+                  <p>
+                    {preview.quantity} shares at {money(preview.priceCents)}{' '}
+                    each.
+                  </p>
+                )}
                 <dl className="facts">
                   <div>
                     <dt>{preview.side === 'BUY' ? 'Cost' : 'Proceeds'}</dt>

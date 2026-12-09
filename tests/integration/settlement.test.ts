@@ -110,10 +110,37 @@ it('keeps published reads consistent and private while preparation is staged', a
     ),
   ).toEqual({ result_json: '{"stored":{"parts":1}}' });
   await publishSettlement(f.db, 'a', preview.id, 'alice', 'Reviewed');
-  expect(await (await call('competitions/a/market')).json()).toMatchObject({
+  const published = (await (await call('competitions/a/market')).json()) as {
+    prices: {
+      playerId: string;
+      teamName: string | null;
+      recentGames: { points: number; kickoffAt: string }[];
+    }[];
+  };
+  expect(published).toMatchObject({
     priceVersionId: `price:${preview.id}`,
     standings: [{ rank: 1, totalCents: 1000000 }],
   });
+  // Each market row lists the points of the games behind its price, newest
+  // first, from the stored explanation. NFL teams have no stored names.
+  const stored = (await f.first(
+    "SELECT explanation_json FROM market_prices WHERE competition_id='a' AND price_version_id=? AND player_id=?",
+    `price:${preview.id}`,
+    published.prices[0]!.playerId,
+  )) as { explanation_json: string };
+  const observations = (
+    JSON.parse(stored.explanation_json) as {
+      observations: { fantasyPoints: number; kickoffAt: string }[];
+    }
+  ).observations;
+  expect(observations.length).toBeGreaterThan(0);
+  expect(published.prices[0]!.recentGames).toEqual(
+    observations.map((o) => ({
+      points: o.fantasyPoints,
+      kickoffAt: o.kickoffAt,
+    })),
+  );
+  expect(published.prices[0]!.teamName).toBeNull();
   await f.run(
     "UPDATE competition_members SET status='SUSPENDED' WHERE competition_id='a' AND user_id='alice'",
   );
@@ -332,6 +359,31 @@ it('rejects changed inputs after preview and creates a new exact preview', async
     'alice',
     'Reviewed new membership',
   );
+});
+it('rejects a preview after holdings or the schedule snapshot change', async () => {
+  // Compared inputs carry trade and ledger counts, reconciliation counts and
+  // the schedule snapshot ID instead of every holding and game.
+  const preview = await ready();
+  await f.run(
+    "INSERT INTO holdings(competition_id,user_id,player_id,quantity,total_cost_basis_cents,updated_at) VALUES('a','alice',?,1,7000,1)",
+    playerId,
+  );
+  await expect(
+    publishSettlement(f.db, 'a', preview.id, 'alice', 'Review'),
+  ).rejects.toThrow('market_inputs_current');
+  await f.run("DELETE FROM holdings WHERE competition_id='a'");
+  const next = await prepareSettlement(f.db, 'a', 'p-a');
+  expect(next.id).toBe(preview.id);
+  await storeSchedule(f.db, {
+    ...f.schedule,
+    retrievedAt: new Date().toISOString(),
+  });
+  await expect(
+    publishSettlement(f.db, 'a', preview.id, 'alice', 'Review'),
+  ).rejects.toThrow('market_inputs_current');
+  const fresh = await prepareSettlement(f.db, 'a', 'p-a');
+  expect(fresh.id).not.toBe(preview.id);
+  await publishSettlement(f.db, 'a', fresh.id, 'alice', 'Reviewed schedule');
 });
 it('rolls back a failed publication and succeeds on retry', async () => {
   const preview = await ready();

@@ -1,0 +1,80 @@
+name: Refresh NCAAM schedule
+
+# The Cloudflare market job starts this workflow when an active NCAAM
+# competition's schedule is due, and passes that competition's season.
+on:
+  workflow_dispatch:
+    inputs:
+      season:
+        description: 'hoopR season, the year the season ends (2027 is 2026-27)'
+        required: true
+        type: string
+      force:
+        description: 'Upload even if no refresh is due'
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hoopr-schedule
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: vars.FPM_IMPORT_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    # The first run after renv.lock changes installs every package.
+    timeout-minutes: 45
+    env:
+      FPM_IMPORT_URL: ${{ vars.FPM_IMPORT_URL }}
+      FPM_SEASON: ${{ inputs.season }}
+      # setup-r.R runs with --vanilla, so repository settings come from here.
+      RENV_CONFIG_REPOS_OVERRIDE: https://packagemanager.posit.co/cran/__linux__/noble/latest
+    steps:
+      - name: Check the season input
+        shell: bash
+        run: |
+          [[ "$FPM_SEASON" =~ ^20[0-9]{2}$ ]] || { echo "season must be a four-digit year"; exit 1; }
+      # R starts only when the app says a refresh is due.
+      - name: Check whether a refresh is due
+        id: check
+        shell: bash
+        env:
+          FPM_IMPORT_TOKEN: ${{ secrets.FPM_IMPORT_TOKEN }}
+        run: |
+          due=$(printf 'Authorization: Bearer %s\n' "$FPM_IMPORT_TOKEN" |
+            curl --fail --silent --show-error --max-time 60 --retry 2 --header @- \
+              "${FPM_IMPORT_URL%/}/api/imports/schedule/due?season=$FPM_SEASON&league=NCAAM" |
+            jq -r 'if (.due | type) == "boolean" then .due else error("unexpected response") end')
+          echo "Schedule refresh due: $due"
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.due == 'true' || inputs.force
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@v2
+        if: steps.check.outputs.due == 'true' || inputs.force
+        with:
+          r-version: '4.6.1'
+          use-public-rspm: true
+      - uses: actions/cache@v4
+        if: steps.check.outputs.due == 'true' || inputs.force
+        with:
+          # renv links packages from its cache, so both directories are kept.
+          path: |
+            .r-library
+            ~/.cache/R/renv
+          key: r-${{ runner.os }}-24.04-4.6.1-${{ hashFiles('renv.lock', 'scripts/setup-r.R') }}
+      - name: Restore locked R dependencies
+        if: steps.check.outputs.due == 'true' || inputs.force
+        run: Rscript --vanilla scripts/setup-r.R
+      - name: Refresh the schedule
+        if: steps.check.outputs.due == 'true' || inputs.force
+        env:
+          FPM_IMPORT_TOKEN: ${{ secrets.FPM_IMPORT_TOKEN }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" = "true" ]; then Rscript --vanilla scripts/import-hoopr-schedule.R --force
+          else Rscript --vanilla scripts/import-hoopr-schedule.R; fi

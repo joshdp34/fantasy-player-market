@@ -10,6 +10,7 @@ import {
   reconcileMember,
 } from '../../src/worker/db/members';
 import { freezeOpeningOwnership } from '../../src/worker/db/periods';
+import { NCAAM, sportForLeague } from '../../src/shared/sports';
 
 let runtime: Miniflare | undefined;
 let db: D1Database;
@@ -580,5 +581,148 @@ describe('D1 migrations and persistence', () => {
     await expect(
       run(`UPDATE competitions SET status = 'ACTIVE' WHERE id = 'a'`),
     ).rejects.toThrow();
+  });
+});
+
+describe('leagues', () => {
+  async function addNcaam() {
+    await db.batch([
+      db.prepare(`INSERT INTO competitions (id, name, sport, league, season, starts_at, ends_at, final_week)
+        VALUES ('n', 'Basketball', 'basketball', 'NCAAM', 2027, 1, 10000, 19)`),
+      db
+        .prepare(
+          `INSERT INTO competition_settings (competition_id, version, performance_weights_json, fantasy_scoring_json)
+          VALUES ('n', 1, ?, ?)`,
+        )
+        .bind(JSON.stringify(NCAAM.weights), JSON.stringify(NCAAM.scoring)),
+      db.prepare(
+        `UPDATE competitions SET active_settings_version = 1 WHERE id = 'n'`,
+      ),
+      db.prepare(`INSERT INTO players (id, external_player_id, provider, sport, league, display_name, position)
+        VALUES ('espn:1', '1', 'hoopR', 'basketball', 'NCAAM', 'Test guard', 'G')`),
+      db.prepare(
+        `INSERT INTO competition_players (competition_id, player_id) VALUES ('n', 'espn:1'), ('a', 'only-b')`,
+      ),
+    ]);
+  }
+  const addition = (
+    competitionId: string,
+    playerId: string,
+    position: string,
+  ) =>
+    run(
+      `INSERT INTO player_additions (competition_id, player_id, position, requested_at, requested_by, reason)
+      VALUES (?, ?, ?, 1, 'alice', 'test')`,
+      competitionId,
+      playerId,
+      position,
+    );
+
+  it('matches the sport definitions', async () => {
+    const leagues = await db
+      .prepare(
+        'SELECT league, sport, scoring_json, weights_json FROM leagues ORDER BY league',
+      )
+      .all<Record<string, string>>();
+    expect(leagues.results.map((row) => row.league)).toEqual(['NCAAM', 'NFL']);
+    for (const row of leagues.results) {
+      const sport = sportForLeague(row.league!);
+      expect(row.sport).toBe(sport.sport);
+      expect(JSON.parse(row.scoring_json!)).toEqual(sport.scoring);
+      expect(JSON.parse(row.weights_json!)).toEqual(sport.weights);
+      const positions = await db
+        .prepare(
+          'SELECT position FROM league_positions WHERE league = ? ORDER BY position',
+        )
+        .bind(row.league)
+        .all<{ position: string }>();
+      expect(positions.results.map((p) => p.position)).toEqual(
+        [...sport.positions].sort(),
+      );
+    }
+    await expect(run(`UPDATE leagues SET name = 'x'`)).rejects.toThrow(
+      /fixed by migration/,
+    );
+  });
+
+  it('keeps each league to its own positions, weights and statistics', async () => {
+    await addNcaam();
+    expect(
+      await first(
+        `SELECT performance_weights_json AS w FROM competition_settings WHERE competition_id = 'n'`,
+      ),
+    ).toEqual({ w: JSON.stringify(NCAAM.weights) });
+    await addition('n', 'espn:1', 'G');
+    await addition('a', 'only-b', 'RB');
+    await expect(addition('b', 'only-b', 'G')).rejects.toThrow(/league/);
+    await run(
+      `INSERT INTO players (id, external_player_id, display_name, position) VALUES ('nfl-2', 'x', 'X', 'QB')`,
+    );
+    await run(
+      `INSERT INTO competition_players (competition_id, player_id) VALUES ('n', 'nfl-2')`,
+    );
+    await expect(addition('n', 'nfl-2', 'QB')).rejects.toThrow(/league/);
+    // A position change must use the league's positions and weeks.
+    const position = (position: string, week: number) =>
+      run(
+        `INSERT INTO competition_player_positions (competition_id, player_id, position, season, week, import_id, price_version_id)
+        VALUES ('n', 'espn:1', ?, 2027, ?, 'none', 'none')`,
+        position,
+        week,
+      );
+    await expect(position('WR', 3)).rejects.toThrow(/league/);
+    await expect(position('F', 20)).rejects.toThrow(/league/);
+    // NFL defaults do not fit a basketball competition.
+    await expect(
+      run(
+        `INSERT INTO competition_settings (competition_id, version) VALUES ('n', 2)`,
+      ),
+    ).rejects.toThrow(/rating window and statistics/);
+    await expect(
+      run(
+        `INSERT INTO competition_settings (competition_id, version, fantasy_scoring_json) VALUES ('a', 2, ?)`,
+        JSON.stringify(NCAAM.scoring),
+      ),
+    ).rejects.toThrow(/rating window and statistics/);
+    for (const weights of [
+      '[0.6,0.3,0.2]',
+      '[0,0.5,0.5]',
+      '[0.5,0.3,"0.2"]',
+      '[1.2,-0.4,0.2]',
+    ])
+      await expect(
+        run(
+          `INSERT INTO competition_settings (competition_id, version, performance_weights_json) VALUES ('a', 2, ?)`,
+          weights,
+        ),
+      ).rejects.toThrow(/rating window and statistics/);
+    await run(
+      `INSERT INTO competition_settings (competition_id, version, performance_weights_json) VALUES ('a', 2, '[0.6,0.3,0.1]')`,
+    );
+  });
+
+  it('fixes the league and checks the final week', async () => {
+    await expect(
+      run(`INSERT INTO competitions (id, name, sport, league, season, starts_at, ends_at)
+        VALUES ('x', 'Hockey', 'hockey', 'NHL', 2027, 1, 2)`),
+    ).rejects.toThrow(/known pair/);
+    await expect(
+      run(`INSERT INTO competitions (id, name, sport, league, season, starts_at, ends_at)
+        VALUES ('x', 'Mixed', 'football', 'NCAAM', 2027, 1, 2)`),
+    ).rejects.toThrow(/known pair/);
+    await expect(
+      run(
+        `UPDATE competitions SET league = 'NCAAM', sport = 'basketball' WHERE id = 'a'`,
+      ),
+    ).rejects.toThrow(/league is fixed/);
+    expect(
+      await first(`SELECT final_week FROM competitions WHERE id = 'a'`),
+    ).toEqual({ final_week: 18 });
+    await run(`INSERT INTO market_periods (id, competition_id, period_number, season, week, settings_version, opens_at, closes_at)
+      VALUES ('pa5', 'a', 2, 2026, 5, 1, 200, 300)`);
+    await expect(
+      run(`UPDATE competitions SET final_week = 4 WHERE id = 'a'`),
+    ).rejects.toThrow(/final week/);
+    await run(`UPDATE competitions SET final_week = 5 WHERE id = 'a'`);
   });
 });

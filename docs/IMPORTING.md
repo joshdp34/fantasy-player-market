@@ -1,4 +1,4 @@
-# NFL imports
+# Imports
 
 Step 5 runs R outside Cloudflare and uploads normalized weekly snapshots to the Worker. The tested versions are R 4.6.1, nflreadr 1.5.1 and nflfastR 6.0.0. `renv.lock` pins their dependencies. Routine imports use nflreadr's published summaries, which nflfastR generates upstream; pricing stays in TypeScript.
 
@@ -58,7 +58,7 @@ The content ID hashes the schema, mode, season/week, expected game IDs and order
 
 Corrections create new content IDs and append-only statistics revisions. Source records, receipts and chunks reject updates and replacement inserts. Player and game tables are current metadata projections; newer retrievals can update them atomically. History and settlement use immutable import records, not those changing projections. Initial competition position classifications remain in their separate frozen initialization snapshot.
 
-`GET /api/data-status` exposes only public NFL freshness metadata for the market page. Import credentials grant no trading, cash or price-publication capability.
+`GET /api/data-status` exposes only public freshness metadata for the market page. It reports NFL imports by default; `?league=NCAAM` reports basketball imports, and any other league returns 400. Import credentials grant no trading, cash or price-publication capability.
 
 ## GitHub Actions
 
@@ -72,8 +72,49 @@ GitHub schedules can run late or be dropped under load. Settlement must inspect 
 
 ## Verification commands
 
-The separate `.github/workflows/nflverse-schedule.yml` checks every 15 minutes behind `FPM_IMPORT_ENABLED`. It asks `/api/imports/schedule/due` first and starts R only when a refresh is due, with packages cached by renv.lock. Its manual `run_r` option runs the R steps regardless; the script still uploads only when due. It runs from the public repository joshdp34/fantasy-player-market. `nflverse-import.yml` is disabled there because both workflows share the gate; enable it separately with `gh workflow enable nflverse-import.yml`. GitHub disables scheduled workflows in a public repository after 60 days without activity. Set `FPM_SEASON` for that job. It fetches the season calendar every six hours, increasing to 15 minutes near kickoff, and uses `/api/imports/schedule`. Its successful retrieval time is separate from upstream freshness. See docs/SETTLEMENT.md.
+The separate `.github/workflows/nflverse-schedule.yml` checks every 15 minutes behind `FPM_IMPORT_ENABLED`. It asks `/api/imports/schedule/due` first and starts R only when a refresh is due, with packages cached by renv.lock. Its manual `run_r` option runs the R steps regardless; the script still uploads only when due. It runs from the public repository joshdp34/fantasy-player-market. `nflverse-import.yml` is disabled there because both workflows share the gate; enable it separately with `gh workflow enable nflverse-import.yml`. GitHub disables scheduled workflows in a public repository after 60 days without activity. GitHub's own timer did not start this workflow once on December 1, 2026, so the five-minute market job starts it through the GitHub API when a refresh is due (see docs/SETTLEMENT.md). The workflow's timer remains as a backup; its due check prevents duplicate uploads. Set `FPM_SEASON` for that job. It fetches the season calendar every six hours, increasing to 15 minutes near kickoff, and uses `/api/imports/schedule`. Its successful retrieval time is separate from upstream freshness. See docs/SETTLEMENT.md.
 
 `npm test` includes schema validation and content-ID checks. `npm run test:db` tests the real historical fixture, interrupted uploads, credential scope, manual approval, concurrent retries, atomic rollback and immutable correction replay in disposable D1 instances. `npm run test:r` checks the R mappings, timezone conversion and CSV errors.
 
 `npm run test:r-upload` starts a disposable local HTTP/D1 test, invokes the real R uploader twice and verifies one completed import with 950 statistics revisions. It needs R and the locked packages. `npm run test:e2e` checks the market's data timestamps on desktop and mobile. None of these tests write to a hosted database.
+
+## Basketball imports
+
+D33 adds `fpm-hoopr-v1` (`src/shared/hoopr-contract.ts`) for men's college basketball. The routes, credentials, manifest, chunk checksums, preview and completion are the same as for the NFL; the schema version chooses the rules. A manifest names R and hoopR versions and up to 1,500 expected ESPN game IDs. Chunks hold up to 200 records in 256 KB, and an import has up to 48 chunks. The manifest body limit is 64 KB.
+
+A record is one player's scoring week: the player (ESPN athlete ID, name, G/F/C position and ESPN team ID) and every game the team played that week. Each game carries its metadata and kind (regular season, conference tournament or postseason), the player's participation, minutes, the `did_not_play` flag, statistics and evidence. `PLAYED` needs minutes and statistics; zero minutes are allowed when a statistic is nonzero (D33 item 9). `DID_NOT_PLAY` needs the flag or zero minutes and is a zero-point observation (D33 item 7). `ABSENT` means the final box score has no row for the player and adds no observation (D33 item 8). `GAME_NOT_PLAYED` covers postponed and canceled games and adds no observation. `UNKNOWN` blocks the player. A team with no game that week gives its players an empty list. Only regular-season games produce observations or block settlement.
+
+Completion stores players as `espn:<athlete ID>` with provider hoopR and league NCAAM, games as `espn:<game ID>` (`POST` season type for tournament and postseason games), and box score rows in `player_game_stats.stats_json`. Absent and unplayed games store no statistics row. Completion also stores each row's minutes in `player_game_stats.minutes` for the pool rule. `readHooprImportHistory` returns the history for required pool players. A required player with no record in a complete week appeared in none of its box scores and has no observation (D33 item 8), which covers the weeks before a player's first game of a season; unresolved rows still block the player.
+
+A schedule snapshot belongs to a league. A basketball schedule sends `league: "NCAAM"`, `weekOneStartsOn` (a Monday), every Division I game with its week and kind, and `teams`, each team's ID, ESPN short display name and abbreviation; the body may be up to 1.9 MB. Team names go to `team_names` for display and are left out of the stored snapshot and its ID. `/api/imports/schedule/due` takes `league=NCAAM`; without it the NFL schedule is checked.
+
+### The basketball importer
+
+`npm run r:setup` restores hoopR 3.1.0 and its dependencies from renv.lock. hoopR numbers a season by the year it ends, so 2026 is the 2025-26 season and 2027 is 2026-27. To build one week:
+
+```
+Rscript --vanilla scripts/import-hoopr.R --season 2026 --week 10
+```
+
+The artifact goes to `artifacts/hoopr-2026-10` (manifest, chunks and `preview.json`). `--week` takes a comma-separated list, `--recent` picks the latest week that has started, `--cached` reuses the files in `.data-cache`, and `--upload` sends the artifact with `FPM_IMPORT_URL` and `FPM_IMPORT_TOKEN`. `--artifact DIR --upload` retries an upload without rebuilding. `npm run import:ncaam --` runs the same script; `Weekly update.cmd` uses it for the routine weekly upload (WEEKLY_UPDATE.md).
+
+A week that ended before yesterday in Chicago reads the sportsdataverse release files (`load_mbb_player_box` and `load_mbb_schedule`), which arrive about 6 a.m. Central the next day. The current week reads each day's ESPN scoreboard for game statuses and each final game's box score through `espn_mbb_player_box`, so Sunday's games are available that night. `--source live` or `--source release` overrides the choice. On 2026-27 week 5 both paths built the same records apart from each game's confirmation time.
+
+Week 1 starts on the Monday on or before the first regular-season game, and a game's week comes from its tip-off date in Chicago. ESPN labels conference tournament games regular season; the importer marks a regular-season game as a conference tournament game when it has a tournament ID and ESPN flags it as a conference game. In 2025-26 that gives 300 games from March 2 to March 15. Season type 3 is the postseason. Preseason exhibitions are left out.
+
+The players are every Division I player seen in a box score this season through the week, with his latest team, name and position. A Division I team has an ESPN conference ID; players of other teams are left out. PG and SG map to G, SF and PF to F. A player whose rows never give G, F or C (ESPN's ATH or a blank) gets no record and is listed under `review` in `preview.json`. So is a player who changed teams during the week: his record follows the newer team, and the earlier team's game is not counted.
+
+Each game of the player's team becomes one row:
+
+- A postponed or canceled game is `GAME_NOT_PLAYED`. So is a game that never became final, once the season is over (D33 item 10): the importer reads the season more than a day after its last scheduled game, and the row cites `SEASON_ENDED` evidence. The Worker rejects that evidence for a game within a day of retrieval. During a season such a game stays `UNKNOWN`.
+- A game that is not final, or a final game whose box score has no rows for the team, is `UNKNOWN`.
+- No row for the player in the final box score is `ABSENT`.
+- The did-not-play flag, or zero minutes with no statistics, is `DID_NOT_PLAY`.
+- Minutes above zero with all six statistics, or zero minutes with a nonzero statistic (D33 item 9), is `PLAYED`.
+- A flagged row with statistics, or a row missing minutes or statistics, is `UNKNOWN`.
+
+`finalObservedAt` is the release file's upload time, or the time of a live read. In 2025-26 a week has about 5,700 players in 29 chunks, up to 6.2 MB. There is no manual CSV for basketball yet, so an `UNKNOWN` regular-season row blocks that player until one exists. `preview.json` lists those rows under `unresolved`.
+
+`scripts/import-hoopr-schedule.R` uploads the season's schedule when `/api/imports/schedule/due?league=NCAAM` says it is due, or always with `--force`. `.github/workflows/hoopr-schedule.yml` runs it. That workflow has no timer: the market job starts it for an active NCAAM competition and passes the competition's season. A basketball schedule is due every six hours, since the release file changes once a day.
+
+`npm run test:r` also runs `tests/r/hoopr-tests.R`, which builds a fictional week (`tests/r/hoopr-fixture.R`) covering each participation case. `npm run test:r-upload` builds that week with the real R script and uploads it twice to a disposable database. Set `FPM_HOOPR_ARTIFACT` to an artifact directory to have the same test upload a real week; 2025-26 week 10 (5,664 players) was accepted this way.

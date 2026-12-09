@@ -6,6 +6,8 @@ import { DraftPool } from './CompetitionAdmin';
 interface Overview {
   competition: {
     status: string;
+    league?: string;
+    finalWeek?: number;
     continuous: boolean;
     season: number;
     initialized: boolean;
@@ -47,6 +49,7 @@ interface Candidate {
 interface Proposal extends Candidate {
   games: number;
   lastWeek: number;
+  averageMinutes?: number | null;
 }
 
 const chicago = (value: number) =>
@@ -75,6 +78,7 @@ export function MarketAdministration({
   const base = `/api/admin/competitions/${encodeURIComponent(competitionId)}/market`;
   const [overview, setOverview] = useState<Overview | null>(null);
   const [additions, setAdditions] = useState<Addition[]>([]);
+  const basketball = overview?.competition.league === 'NCAAM';
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [search, setSearch] = useState('');
@@ -176,6 +180,7 @@ export function MarketAdministration({
           <>
             {overview.competition.status === 'DRAFT' && (
               <DraftPool
+                league={overview.competition.league}
                 competitionId={competitionId}
                 csrf={csrf}
                 onChange={() => setPoolVersion((v) => v + 1)}
@@ -207,7 +212,10 @@ export function MarketAdministration({
                 : 'The market has not been initialized.'}
             </p>
             {!overview.competition.continuous ? (
-              <p>This competition ends after week 18.</p>
+              <p>
+                This competition ends after week{' '}
+                {overview.competition.finalWeek ?? 18}.
+              </p>
             ) : !overview.offseason ? (
               <p>
                 The next season can open after the week-18 settlement is
@@ -273,15 +281,17 @@ export function MarketAdministration({
                 <h3>Proposed additions</h3>
                 {proposals.length === 0 ? (
                   <p>
-                    Everyone who has played in {overview.competition.season} is
-                    in the market.
+                    {basketball
+                      ? 'Every player who meets the pool threshold is in the market.'
+                      : `Everyone who has played in ${overview.competition.season} is in the market.`}
                   </p>
                 ) : (
                   <>
                     <p>
-                      These players have played in {overview.competition.season}{' '}
-                      but are not in the market. Nothing is added until you add
-                      a player.
+                      {basketball
+                        ? 'These players have reached the pool threshold this season but are not in the market.'
+                        : `These players have played in ${overview.competition.season} but are not in the market.`}{' '}
+                      Nothing is added until you add a player.
                     </p>
                     <ul
                       className="account-list"
@@ -293,15 +303,20 @@ export function MarketAdministration({
                             {player.name} / {player.position}
                             {player.team ? ` / ${player.team}` : ''} /{' '}
                             {player.games}{' '}
-                            {player.games === 1 ? 'game' : 'games'}, last in
-                            week {player.lastWeek}
+                            {player.games === 1 ? 'game' : 'games'}
+                            {basketball && player.averageMinutes != null
+                              ? ` averaging ${player.averageMinutes.toFixed(1)} minutes`
+                              : ''}
+                            , last in week {player.lastWeek}
                           </p>
                           <button
                             disabled={busy}
                             onClick={() =>
                               void add(
                                 player,
-                                `Proposed under D23: played ${player.games} ${overview.competition.season} ${player.games === 1 ? 'game' : 'games'}, most recently week ${player.lastWeek}.`,
+                                basketball
+                                  ? `Proposed under D33 item 5: ${player.games} games averaging ${(player.averageMinutes ?? 0).toFixed(1)} minutes this season, most recently week ${player.lastWeek}.`
+                                  : `Proposed under D23: played ${player.games} ${overview.competition.season} ${player.games === 1 ? 'game' : 'games'}, most recently week ${player.lastWeek}.`,
                               )
                             }
                           >

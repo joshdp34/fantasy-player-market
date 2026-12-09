@@ -37,7 +37,7 @@ The tool wrapper keeps Wrangler logs in `.wrangler/logs` and downloaded test bro
 
 ## NFL imports
 
-Use R 4.6.1 and `npm run r:setup` to restore the pinned packages. `npm run import:nfl -- --season 2025 --week 1` prepares a local artifact and preview. Uploads require a dedicated import credential; scheduled execution is gated until a hosted endpoint is configured. See docs/IMPORTING.md for upload commands, manual CSV review and GitHub Actions setup.
+Use R 4.6.1 and `npm run r:setup` to restore the pinned packages. `npm run import:nfl -- --season 2025 --week 1` prepares a local artifact and preview. Uploads require a dedicated import credential; scheduled execution is gated until a hosted endpoint is configured. See docs/IMPORTING.md for upload commands, manual CSV review and GitHub Actions setup. For the routine weekly upload to the hosted site, double-click `Weekly update.cmd`; see docs/WEEKLY_UPDATE.md.
 
 `npm run test:r` checks R mappings and manual CSV errors. `npm run test:r-upload` invokes the R uploader twice against disposable local HTTP/D1 storage. The normal `npm run test:db` suite includes historical-week import and correction tests without requiring R. The market page displays retrieval and source-update times after completed imports.
 

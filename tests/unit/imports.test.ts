@@ -184,7 +184,7 @@ describe('import validation', () => {
               Authorization: `Bearer ${env.IMPORT_TOKEN}`,
               'Content-Type': 'application/json',
             },
-            body: ' '.repeat(33000),
+            body: ' '.repeat(66000),
           },
           env,
         )

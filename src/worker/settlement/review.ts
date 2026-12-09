@@ -2,7 +2,8 @@ import { AuthError } from '../auth/security';
 import { readStoredJson } from '../db/parts';
 import { latestSchedule, weekSchedule } from './schedule';
 import { settlementPreview } from './service';
-import { isCurrentWeek } from './initialize';
+import { isCurrentWeek, previousSeasonFinalWeek } from './initialize';
+import { asLeague, importSchemaSql, type League } from './league';
 
 /**
  * Administrator reads for the initialization and settlement screens. They
@@ -15,12 +16,14 @@ export async function initializationInputs(
 ) {
   const competition = await db
     .prepare(
-      `SELECT c.status,c.season,c.starts_at AS startsAt,c.ends_at AS endsAt,
+      `SELECT c.status,c.league,c.final_week AS finalWeek,c.season,c.starts_at AS startsAt,c.ends_at AS endsAt,
       (SELECT 1 FROM market_initializations i WHERE i.competition_id=c.id) AS initialized FROM competitions c WHERE c.id=?`,
     )
     .bind(competitionId)
     .first<{
       status: string;
+      league: string;
+      finalWeek: number;
       season: number;
       startsAt: number;
       endsAt: number;
@@ -28,6 +31,7 @@ export async function initializationInputs(
     }>();
   if (!competition)
     throw new AuthError(404, 'NOT_FOUND', 'Competition not found.');
+  const league = asLeague(competition.league);
   const [pool, imports, previews] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
@@ -40,15 +44,15 @@ export async function initializationInputs(
     db
       .prepare(
         `SELECT di.id,json_extract(di.manifest_json,'$.season') AS season,json_extract(di.manifest_json,'$.week') AS week,json_extract(di.manifest_json,'$.mode') AS mode,di.retrieved_at AS retrievedAt,di.row_count AS rowCount
-        FROM data_imports di WHERE di.status='COMPLETE' AND di.schema_version='fpm-nflverse-v1'
-        AND json_extract(di.manifest_json,'$.season') IN (?,?) AND json_extract(di.manifest_json,'$.week') BETWEEN 1 AND 18
-        AND di.id=(SELECT newer.id FROM data_imports newer WHERE newer.status='COMPLETE' AND newer.schema_version='fpm-nflverse-v1'
+        FROM data_imports di WHERE di.status='COMPLETE' AND di.schema_version=${importSchemaSql('?')}
+        AND json_extract(di.manifest_json,'$.season') IN (?,?) AND json_extract(di.manifest_json,'$.week') BETWEEN 1 AND 30
+        AND di.id=(SELECT newer.id FROM data_imports newer WHERE newer.status='COMPLETE' AND newer.schema_version=di.schema_version
           AND json_extract(newer.manifest_json,'$.season')=json_extract(di.manifest_json,'$.season')
           AND json_extract(newer.manifest_json,'$.week')=json_extract(di.manifest_json,'$.week')
           ORDER BY newer.retrieved_at DESC,newer.id DESC LIMIT 1)
         ORDER BY season,week`,
       )
-      .bind(competition.season - 1, competition.season),
+      .bind(league, competition.season - 1, competition.season),
     db
       .prepare(
         `SELECT id,json_extract(result_json,'$.request.week') AS week,json_extract(result_json,'$.cutoff') AS cutoff,
@@ -65,31 +69,54 @@ export async function initializationInputs(
       initialized: competition.initialized === 1,
     },
     historySeason: competition.season - 1,
+    league,
+    finalWeek: competition.finalWeek,
+    // Weeks of the previous regular season that initialization needs (D24),
+    // or null until that season's schedule is stored.
+    historyWeeks: await previousSeasonFinalWeek(db, {
+      league,
+      season: competition.season,
+    }).catch((error: unknown) => {
+      if (error instanceof AuthError) return null;
+      throw error;
+    }),
     pool: pool!.results,
     imports: imports!.results,
-    weeks: await openingWeeks(db, competition.season, competition.endsAt),
+    weeks: await openingWeeks(
+      db,
+      league,
+      competition.season,
+      competition.endsAt,
+      competition.finalWeek,
+    ),
     previews: previews!.results,
   };
 }
 
 /** Weeks whose cutoff is still ahead, and the current locked week (D27). */
-async function openingWeeks(db: D1Database, season: number, endsAt: number) {
+async function openingWeeks(
+  db: D1Database,
+  league: League,
+  season: number,
+  endsAt: number,
+  finalWeek: number,
+) {
   let schedule;
   try {
-    schedule = await latestSchedule(db, season);
+    schedule = await latestSchedule(db, season, league);
   } catch (error) {
     if (error instanceof AuthError) return [];
     throw error;
   }
   const now = Date.now(),
     weeks: { week: number; cutoff: number; locked: boolean }[] = [];
-  for (let week = 1; week <= 18; week++) {
+  for (let week = 1; week <= finalWeek; week++) {
     try {
       const { cutoff } = weekSchedule(schedule.data, week);
       // D27: the current week can open locked, after its cutoff.
       if (
         cutoff < endsAt &&
-        (cutoff > now || isCurrentWeek(schedule.data, week, now))
+        (cutoff > now || isCurrentWeek(schedule.data, week, now, finalWeek))
       )
         weeks.push({ week, cutoff, locked: cutoff <= now });
     } catch (error) {

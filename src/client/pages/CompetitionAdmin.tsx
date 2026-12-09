@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, dollars } from '../api/request';
+import { seasonLabel, sportOf } from '../api/participant';
 
 /** Percent text such as "25" or "12.5" to basis points, or null if invalid. */
 function basisPoints(text: string) {
@@ -53,9 +54,9 @@ function StartingCashFields({
 }
 
 /**
- * Creates a draft NFL competition for one season (D27). Pricing, scoring and trading
- * limits use the published defaults; D05 and D15 must be accepted before
- * administrators can change them.
+ * Creates a draft competition for one league and season (D27, D33). Pricing
+ * and trading limits use the published defaults and scoring the league's;
+ * D05 and D15 must be accepted before administrators can change them.
  */
 export function CreateCompetition({
   csrf,
@@ -66,6 +67,7 @@ export function CreateCompetition({
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [league, setLeague] = useState<'NFL' | 'NCAAM'>('NFL');
   const [season, setSeason] = useState(String(new Date().getFullYear()));
   const [percentile, setPercentile] = useState('25');
   const [population, setPopulation] = useState('50');
@@ -91,6 +93,7 @@ export function CreateCompetition({
       {
         name: name.trim(),
         description: description.trim(),
+        league,
         season: year,
         startsAt: Date.now(),
         percentileBp: bp,
@@ -114,10 +117,12 @@ export function CreateCompetition({
     >
       <h2 id="create-competition-title">New competition</h2>
       <p>
-        Creates the draft NFL competition for one season. Each season has one
-        competition, and it ends after week 18. Prices, scoring and trading
-        limits use the standard rules. Members who join before enough traders
-        are counted start with $10,000.
+        Creates the draft competition for one league and season. Each season has
+        one competition. An NFL competition ends after week 18; a men's college
+        basketball competition ends after the last regular-season week of its
+        stored schedule, which must be uploaded first. Prices, scoring and
+        trading limits use the standard rules for the league. Members who join
+        before enough traders are counted start with $10,000.
       </p>
       {error && <p role="alert">{error}</p>}
       <label htmlFor="competition-name">Name</label>
@@ -134,7 +139,22 @@ export function CreateCompetition({
         maxLength={500}
         onChange={(event) => setDescription(event.target.value)}
       />
-      <label htmlFor="competition-season">First NFL season</label>
+      <label htmlFor="competition-league">League</label>
+      <select
+        id="competition-league"
+        value={league}
+        onChange={(event) =>
+          setLeague(event.target.value === 'NCAAM' ? 'NCAAM' : 'NFL')
+        }
+      >
+        <option value="NFL">NFL</option>
+        <option value="NCAAM">Men's college basketball</option>
+      </select>
+      <label htmlFor="competition-season">
+        {league === 'NFL'
+          ? 'First NFL season'
+          : 'Season, by the year it ends (2027 is 2026-27)'}
+      </label>
       <input
         id="competition-season"
         inputMode="numeric"
@@ -354,33 +374,38 @@ interface PoolPlayer {
 }
 
 interface EligiblePlayers {
+  league?: string;
   historySeason: number;
   missingWeeks: number[];
   candidates: (PoolPlayer & { games: number })[];
 }
 
-const positionCounts = (players: PoolPlayer[]) =>
-  ['QB', 'RB', 'WR', 'TE']
-    .map(
+const positionCounts = (players: PoolPlayer[], league?: string) =>
+  sportOf(league)
+    .positions.map(
       (position) =>
         `${players.filter((p) => p.position === position).length} ${position}`,
     )
     .join(', ');
 
 /**
- * Draft player pool. Initialization freezes it (D10). D23 fills it with
- * everyone who played last season.
+ * Draft player pool. Initialization freezes it (D10). D23 fills an NFL pool
+ * with everyone who played last season; D33 item 5 fills a basketball pool
+ * with this season's regulars.
  */
 export function DraftPool({
   competitionId,
   csrf,
   onChange,
+  league,
 }: {
   competitionId: string;
+  league?: string;
   csrf: string;
   onChange: () => void;
 }) {
   const base = `/api/admin/competitions/${encodeURIComponent(competitionId)}`;
+  const sport = sportOf(league);
   const [pool, setPool] = useState<PoolPlayer[]>([]);
   const [eligible, setEligible] = useState<EligiblePlayers | null>(null);
   const [search, setSearch] = useState('');
@@ -480,7 +505,7 @@ export function DraftPool({
     <section className="account-card" aria-labelledby="pool-title">
       <h2 id="pool-title">Player pool</h2>
       <p>
-        Choose the QB, RB, WR and TE players this market opens with.
+        Choose the {sport.positions.join(', ')} players this market opens with.
         Initialization freezes the pool; later players join through player
         additions.
       </p>
@@ -491,8 +516,8 @@ export function DraftPool({
           <h3>Released players</h3>
           <p>
             {released.length} players in the pool are now released (
-            {positionCounts(released)}). Nobody can buy them, so they would
-            never trade.
+            {positionCounts(released, league)}). Nobody can buy them, so they
+            would never trade.
           </p>
           <button
             className="button button-dark"
@@ -505,25 +530,33 @@ export function DraftPool({
       )}
       {eligible && (
         <>
-          <h3>Everyone who played in {eligible.historySeason}</h3>
+          <h3>
+            {sport.pool.season === 'CURRENT'
+              ? `Regulars in ${seasonLabel(league, eligible.historySeason)}`
+              : `Everyone who played in ${eligible.historySeason}`}
+          </h3>
           {eligible.missingWeeks.length > 0 ? (
             <p>
-              Import every week of the {eligible.historySeason} regular season
-              to fill the pool automatically. Missing weeks:{' '}
+              Import every week of the{' '}
+              {seasonLabel(league, eligible.historySeason)} season so far to
+              fill the pool automatically. Missing weeks:{' '}
               {eligible.missingWeeks.join(', ')}.
             </p>
           ) : eligible.candidates.length === 0 ? (
             <p>
-              Everyone who played in {eligible.historySeason} is in the pool.
+              {sport.pool.season === 'CURRENT'
+                ? 'Every eligible player is in the pool.'
+                : `Everyone who played in ${eligible.historySeason} is in the pool.`}
             </p>
           ) : (
             <>
               <p>
-                {eligible.candidates.length} players outside the pool played at
-                least one {eligible.historySeason} regular-season game (
-                {positionCounts(eligible.candidates)}). Players who retired stay
-                listed until an import marks them released, so review the pool
-                afterward.
+                {sport.pool.season === 'CURRENT'
+                  ? `${eligible.candidates.length} players outside the pool have played at least ${sport.pool.minGames} regular-season games this season and averaged ${sport.pool.minAverageMinutes} or more minutes in them`
+                  : `${eligible.candidates.length} players outside the pool played at least one ${eligible.historySeason} regular-season game`}{' '}
+                ({positionCounts(eligible.candidates, league)}).
+                {sport.pool.season === 'PREVIOUS' &&
+                  ' Players who retired stay listed until an import marks them released, so review the pool afterward.'}
               </p>
               <button
                 className="button button-dark"

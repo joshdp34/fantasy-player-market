@@ -13,11 +13,13 @@ import {
   poolFillCandidates,
 } from './pool';
 import { readPortfolio } from '../portfolio/queries';
+import { LIVE_FORMULA_VERSION } from '../../shared/engine/pricing';
+import { asLeague, NFL_FINAL_WEEK, positionsFor } from '../settlement/league';
+import { lastRegularWeek, latestSchedule } from '../settlement/schedule';
 import { listOrders } from '../trading/orders';
 
 /** Continuous competitions have no end time (D17, migration 0011). */
 const OPEN_ENDED = 9007199254740991;
-const POSITIONS = ['QB', 'RB', 'WR', 'TE'];
 const id = z.string().min(1).max(200);
 const reason = z.string().trim().min(1).max(500);
 const startingCash = {
@@ -63,10 +65,13 @@ function guard(db: D1Database, condition: string, ...values: unknown[]) {
 const isAdmin = `EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin')`;
 
 /**
- * Creates a draft NFL competition for one season (D27) with settings version 1.
- * It ends after its week-18 settlement. Pricing,
- * scoring and trading limits take the published defaults; only the D18
- * starting-cash percentile and minimum population are chosen here.
+ * Creates a draft competition for one league and season (D27, D33) with
+ * settings version 1 and live prices (D32, fpm-v2). An NFL competition ends
+ * after its week-18 settlement; an NCAAM one after the last week with
+ * regular-season games in the stored schedule, which must exist first.
+ * Pricing and trading limits take the published defaults and scoring and
+ * rating weights the league's; only the D18 starting-cash percentile and
+ * minimum population are chosen here.
  */
 competitionAdminRoutes.post('/competitions', async (c) => {
   const input = await body(
@@ -74,6 +79,7 @@ competitionAdminRoutes.post('/competitions', async (c) => {
     z.strictObject({
       name: z.string().trim().min(3).max(80),
       description: z.string().trim().max(500),
+      league: z.enum(['NFL', 'NCAAM']).default('NFL'),
       season: z.number().int().min(2000).max(2100),
       startsAt: z
         .number()
@@ -85,23 +91,36 @@ competitionAdminRoutes.post('/competitions', async (c) => {
   );
   const db = c.env.DB,
     actor = c.get('session').user.id,
-    competitionId = `nfl-${input.season}-${crypto.randomUUID().slice(0, 8)}`,
+    league = input.league,
+    competitionId = `${league.toLowerCase()}-${input.season}-${crypto.randomUUID().slice(0, 8)}`,
     check = guard(db, isAdmin, actor);
   const existing = await db
-    .prepare("SELECT id FROM competitions WHERE league='NFL' AND season=?")
-    .bind(input.season)
+    .prepare('SELECT id FROM competitions WHERE league=? AND season=?')
+    .bind(league, input.season)
     .first<{ id: string }>();
   if (existing)
     throw new AuthError(
       409,
       'COMPETITION_EXISTS',
-      `The ${input.season} NFL season already has a competition.`,
+      `The ${input.season} ${league} season already has a competition.`,
     );
+  let finalWeek = NFL_FINAL_WEEK;
+  if (league === 'NCAAM') {
+    const schedule = await latestSchedule(db, input.season, league);
+    finalWeek = lastRegularWeek(schedule.data);
+    if (finalWeek < 1)
+      throw new AuthError(
+        409,
+        'SCHEDULE_REQUIRED',
+        'The stored schedule has no regular-season games.',
+      );
+  }
   await db.batch([
     check.statement,
     db
       .prepare(
-        `INSERT INTO competitions(id,name,description,sport,league,season,starts_at,ends_at,continuous) VALUES(?,?,?,'football','NFL',?,?,?,0)`,
+        `INSERT INTO competitions(id,name,description,sport,league,season,starts_at,ends_at,continuous,final_week)
+        SELECT ?,?,?,sport,league,?,?,?,0,? FROM leagues WHERE league=?`,
       )
       .bind(
         competitionId,
@@ -110,12 +129,15 @@ competitionAdminRoutes.post('/competitions', async (c) => {
         input.season,
         input.startsAt,
         OPEN_ENDED,
+        finalWeek,
+        league,
       ),
     db
       .prepare(
-        'INSERT INTO competition_settings(competition_id,version,starting_cash_percentile_bp,starting_cash_minimum_population) VALUES(?,1,?,?)',
+        `INSERT INTO competition_settings(competition_id,version,starting_cash_percentile_bp,starting_cash_minimum_population,formula_version,fantasy_scoring_json,performance_weights_json)
+        SELECT ?,1,?,?,'${LIVE_FORMULA_VERSION}',scoring_json,weights_json FROM leagues WHERE league=?`,
       )
-      .bind(competitionId, input.percentileBp, input.minimumPopulation),
+      .bind(competitionId, input.percentileBp, input.minimumPopulation, league),
     db
       .prepare('UPDATE competitions SET active_settings_version=1 WHERE id=?')
       .bind(competitionId),
@@ -152,7 +174,7 @@ competitionAdminRoutes.get(
       c.env.DB.prepare(
         `SELECT version,created_at AS createdAt,starting_cash_cents AS fallbackCents,starting_cash_percentile_bp AS percentileBp,
       starting_cash_minimum_population AS minimumPopulation,formula_version AS formulaVersion,base_price_cents AS basePriceCents,
-      performance_multiplier AS performanceMultiplier,performance_weight_1 AS weight1,performance_weight_2 AS weight2,performance_weight_3 AS weight3,
+      performance_multiplier AS performanceMultiplier,performance_weights_json AS weights,
       smoothing_alpha AS alpha,demand_lambda AS lambda,liquidity_parameter AS liquidity,maximum_weekly_change AS maximumWeeklyChange,
       minimum_price_cents AS minimumPriceCents,maximum_price_cents AS maximumPriceCents,maximum_shares_per_player AS maximumShares,
       maximum_concentration AS maximumConcentration,fantasy_scoring_json AS scoring
@@ -166,6 +188,7 @@ competitionAdminRoutes.get(
       versions: versions!.results.map((v) => ({
         ...v,
         scoring: JSON.parse(String(v.scoring)),
+        weights: JSON.parse(String(v.weights)) as number[],
       })),
     });
   },
@@ -241,11 +264,11 @@ competitionAdminRoutes.post(
         check.statement,
         db
           .prepare(
-            `INSERT INTO competition_settings(competition_id,version,starting_cash_cents,performance_weight_1,performance_weight_2,performance_weight_3,
+            `INSERT INTO competition_settings(competition_id,version,starting_cash_cents,performance_weights_json,
             base_price_cents,performance_multiplier,smoothing_alpha,demand_lambda,liquidity_parameter,maximum_weekly_change,minimum_price_cents,
             maximum_price_cents,maximum_shares_per_player,maximum_concentration,transaction_fee_rate,fantasy_scoring_json,formula_version,
             starting_cash_percentile_bp,starting_cash_minimum_population)
-            SELECT competition_id,?,starting_cash_cents,performance_weight_1,performance_weight_2,performance_weight_3,
+            SELECT competition_id,?,starting_cash_cents,performance_weights_json,
             base_price_cents,performance_multiplier,smoothing_alpha,demand_lambda,liquidity_parameter,maximum_weekly_change,minimum_price_cents,
             maximum_price_cents,maximum_shares_per_player,maximum_concentration,transaction_fee_rate,fantasy_scoring_json,formula_version,?,?
             FROM competition_settings WHERE competition_id=? AND version=?`,
@@ -343,12 +366,14 @@ for (const action of ['add', 'remove'] as const)
           ? guard(
               db,
               `${draft} AND (SELECT COUNT(*) FROM players p WHERE p.id IN (SELECT value FROM json_each(?)) AND p.league=? AND p.status<>'RELEASED'
-              AND p.position IN (${POSITIONS.map(() => '?').join(',')}))=?`,
+              AND p.position IN (${positionsFor(asLeague(state.league))
+                .map(() => '?')
+                .join(',')}))=?`,
               actor,
               competitionId,
               list,
               state.league,
-              ...POSITIONS,
+              ...positionsFor(asLeague(state.league)),
               playerIds.length,
             )
           : guard(db, draft, actor, competitionId);
@@ -389,7 +414,7 @@ for (const action of ['add', 'remove'] as const)
             409,
             action === 'add' ? 'PLAYER_INELIGIBLE' : 'POOL_FROZEN',
             action === 'add'
-              ? 'Every player must be an imported, unreleased QB, RB, WR or TE in this league, and the competition must still be a draft.'
+              ? `Every player must be an imported, unreleased ${positionsFor(asLeague(state.league)).join(', ')} in this league, and the competition must still be a draft.`
               : 'The pool can change only before initialization.',
           );
         throw error;
@@ -535,6 +560,7 @@ competitionAdminRoutes.get(
       id.parse(c.req.param('competitionId')),
     );
     return c.json({
+      league: result.competition.league,
       historySeason: result.historySeason,
       missingWeeks: result.missingWeeks,
       candidates: result.candidates,
@@ -565,7 +591,7 @@ competitionAdminRoutes.post(
       throw new AuthError(
         409,
         'HISTORY_INCOMPLETE',
-        `Import every week of the ${found.historySeason} regular season first. Missing weeks: ${found.missingWeeks.join(', ')}.`,
+        `Import every week of the ${found.historySeason} season first. Missing weeks: ${found.missingWeeks.join(', ')}.`,
       );
     const playerIds = found.candidates.map((p) => p.playerId);
     if (playerIds.length) {
@@ -574,12 +600,12 @@ competitionAdminRoutes.post(
         db,
         `${isAdmin} AND EXISTS(SELECT 1 FROM competitions c WHERE c.id=? AND c.status='DRAFT' AND c.current_period_id IS NULL
         AND NOT EXISTS(SELECT 1 FROM market_initializations i WHERE i.competition_id=c.id))
-        AND (SELECT COUNT(*) FROM (${outsidePoolPlayed}) e WHERE e.playerId IN (SELECT value FROM json_each(?)))=?`,
+        AND (SELECT COUNT(*) FROM (${outsidePoolPlayed(found.competition.league)}) e WHERE e.playerId IN (SELECT value FROM json_each(?)))=?`,
         actor,
         competitionId,
         ...outsidePoolBinds(
-          found.historySeason,
           found.competition.league,
+          found.historySeason,
           competitionId,
         ),
         list,
@@ -595,7 +621,7 @@ competitionAdminRoutes.post(
             .bind(competitionId, Date.now(), list),
           db
             .prepare(
-              "INSERT INTO audit_logs(id,competition_id,actor_user_id,action,reason,details_json) VALUES(?,?,?,'POOL_FILLED','Administrator filled the draft pool with players who played last season (D23)',?)",
+              "INSERT INTO audit_logs(id,competition_id,actor_user_id,action,reason,details_json) VALUES(?,?,?,'POOL_FILLED','Administrator filled the draft pool with eligible players (D23, D33)',?)",
             )
             .bind(
               crypto.randomUUID(),

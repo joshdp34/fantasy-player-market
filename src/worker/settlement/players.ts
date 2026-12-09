@@ -1,6 +1,5 @@
 import { AuthError } from '../auth/security';
-
-const POSITIONS = ['QB', 'RB', 'WR', 'TE'];
+import { asLeague, positionsFor } from './league';
 
 /**
  * D21: requests a player's addition to an initialized market. The player joins
@@ -54,13 +53,13 @@ export async function addMarketPlayer(
     );
   if (
     row.player_league !== row.league ||
-    !POSITIONS.includes(row.position!) ||
+    !positionsFor(asLeague(row.league)).includes(row.position!) ||
     row.player_status === 'RELEASED'
   )
     throw new AuthError(
       409,
       'PLAYER_INELIGIBLE',
-      'The player must be an unreleased QB, RB, WR or TE in this league.',
+      `The player must be an unreleased ${positionsFor(asLeague(row.league)).join(', ')} in this league.`,
     );
   const guard = crypto.randomUUID(),
     now = Date.now();

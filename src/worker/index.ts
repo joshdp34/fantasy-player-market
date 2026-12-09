@@ -11,6 +11,10 @@ export default {
   },
   async scheduled(_controller, env) {
     runtimeConfigSchema.parse(env);
-    await runMarketJobs(env.DB);
+    const secrets = env as Env & { SCHEDULE_DISPATCH_TOKEN?: string };
+    await runMarketJobs(env.DB, {
+      token: secrets.SCHEDULE_DISPATCH_TOKEN,
+      repository: secrets.SCHEDULE_REPOSITORY,
+    });
   },
 } satisfies ExportedHandler<Env>;

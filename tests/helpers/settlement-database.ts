@@ -49,9 +49,13 @@ export async function importWeek(
 }
 export async function settlementDatabase(
   week = 1,
-  options: { continuous?: boolean } = {},
+  options: { continuous?: boolean; formulaVersion?: string } = {},
 ) {
-  const f = await tradingDatabase({ playerIds: [playerId], week });
+  const f = await tradingDatabase({
+    playerIds: [playerId],
+    week,
+    formulaVersion: options.formulaVersion,
+  });
   try {
     await f.run(
       "UPDATE players SET external_player_id='00-0023459' WHERE id=?",
