@@ -246,8 +246,8 @@ export function InitializationAdmin({
       );
       panel.setNotice(
         inputs?.weeks.find((w) => w.week === preview!.week)?.locked
-          ? `The market is open and locked for week ${preview!.week}. Members can place orders, which fill when week ${preview!.week} settles.`
-          : `The market is open. Week ${preview!.week} trading closes at ${chicago(preview!.cutoff)}.`,
+          ? `The market is open for week ${preview!.week}. Players whose games have started are locked, and members can order them; orders fill when week ${preview!.week} settles.`
+          : `The market is open. Week ${preview!.week}'s first game is ${chicago(preview!.cutoff)}, and each player locks at his team's first game.`,
       );
       await onPublished();
     });
@@ -369,8 +369,8 @@ export function InitializationAdmin({
                   <option key={w.week} value={w.week}>
                     Week {w.week} /{' '}
                     {w.locked
-                      ? `locked since ${chicago(w.cutoff)}; opens locked`
-                      : `locks ${chicago(w.cutoff)}`}
+                      ? `first game ${chicago(w.cutoff)}; opens with started players locked`
+                      : `first game ${chicago(w.cutoff)}`}
                   </option>
                 ))}
               </select>
@@ -478,9 +478,9 @@ export function InitializationAdmin({
         <div className="admin-review" aria-label="Initialization preview">
           <h3>Preview {preview.id.slice(0, 8)}</h3>
           <p>
-            Week {preview.week} trading closes at {chicago(preview.cutoff)}.
-            Publication must happen before {chicago(preview.expires)}, when the
-            schedule check expires.
+            Week {preview.week}'s first game is {chicago(preview.cutoff)}, and
+            each player locks at his team's first game. Publication must happen
+            before {chicago(preview.expires)}, when the schedule check expires.
           </p>
           <div className="admin-table-wrap">
             <table className="admin-table">
@@ -698,10 +698,13 @@ export function SettlementAdmin({
               Prepare week {period.week} settlement
             </button>
           ) : (
-            <p>
-              A week can be prepared after its trading cutoff locks the market.
-            </p>
+            <p>A week can be prepared after its last game closes the market.</p>
           )}
+          <p>
+            The market job prepares and publishes a week on its own once its
+            import is complete and its publication time has come (D36).
+            Preparing and publishing here does the same sooner.
+          </p>
           {status.jobs[0] && (
             <p>
               Scheduled processing: {status.jobs[0].status.toLowerCase()} after{' '}
@@ -750,7 +753,7 @@ export function SettlementAdmin({
           <p>
             Publication opens {chicago(review.result.notBefore)}.{' '}
             {review.result.next
-              ? `Week ${review.result.next.week} trading would close ${chicago(review.result.next.cutoff)}.`
+              ? `Week ${review.result.next.week} would open at once. Its first game is ${chicago(review.result.next.cutoff)}, and each player locks at his team's first game.`
               : 'This is the last regular-season week. Publishing ends the regular season.'}
           </p>
           {review.result.additions.length > 0 && (

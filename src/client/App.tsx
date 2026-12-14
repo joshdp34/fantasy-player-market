@@ -158,8 +158,8 @@ function Overview() {
             <span className="step-number">02 / Trade</span>
             <h3>Build a portfolio</h3>
             <p>
-              Buy and sell at posted prices while the market is open. Trading
-              closes at the first kickoff of the NFL week.
+              Buy and sell at posted prices while the market is open. Each
+              player locks when his team's first game of the week starts.
             </p>
           </article>
           <article>
@@ -285,8 +285,9 @@ function Rules() {
         <article>
           <h2>Trade before kickoff</h2>
           <p>
-            The whole market closes at the first kickoff of the NFL week. You
-            can follow the games while trading is locked.
+            Each player locks at his team's first game of the week. You can keep
+            trading players whose games are still to come, and place orders for
+            locked players that fill after the week settles.
           </p>
         </article>
         <article>

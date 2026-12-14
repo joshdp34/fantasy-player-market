@@ -14,6 +14,7 @@ import {
   type Session,
   sportOf,
   teamLabel,
+  lockTime,
 } from '../api/participant';
 import type { SportDefinition } from '../../shared/sports';
 import { ColumnHeading } from '../components/ColumnHeading';
@@ -35,9 +36,14 @@ const marketColumns = (sport: SportDefinition) =>
     ],
     ['team', 'Team', `The player's current ${sport.name} team.`],
     [
+      'locksAt',
+      'Locks',
+      `When the player locks this week, at his team's first ${sport.gameStart}. A locked player can be ordered, and orders fill after the week settles.`,
+    ],
+    [
       'priceCents',
       'Price',
-      `The cost of one share right now. In a live-price week it moves with each trade until the week's first ${sport.gameStart}.`,
+      `The cost of one share right now. In a live-price week it moves with each trade until the player locks.`,
     ],
     [
       'changePercent',
@@ -106,17 +112,24 @@ export function PlayerMarket({
   competitionId,
   players,
   league,
+  cutoff,
+  now,
 }: {
   competitionId: string;
   league?: string;
   players: Player[];
+  /** The week's close, the lock for players the response has no lock for. */
+  cutoff: number;
+  now: number;
 }) {
+  const lockOf = (p: Player) => p.locksAt ?? cutoff;
   const order = sportOf(league).positions;
   const [search, setSearch] = useState(''),
     [position, setPosition] = useState(''),
     [team, setTeam] = useState(''),
     [min, setMin] = useState(''),
     [max, setMax] = useState(''),
+    [tradable, setTradable] = useState(false),
     [sort, setSort] = useState(DEFAULT_SORT);
   const rows = players.filter(
     (p) =>
@@ -124,7 +137,8 @@ export function PlayerMarket({
       (!position || p.position === position) &&
       (!team || p.team === team) &&
       (!min || p.priceCents >= Number(min) * 100) &&
-      (!max || p.priceCents <= Number(max) * 100),
+      (!max || p.priceCents <= Number(max) * 100) &&
+      (!tradable || lockOf(p) > now),
   );
   const sorted = sortRows(
     rows,
@@ -133,7 +147,9 @@ export function PlayerMarket({
         ? gap(p)
         : sort.key === 'team'
           ? teamLabel(p)
-          : p[sort.key],
+          : sort.key === 'locksAt'
+            ? lockOf(p)
+            : p[sort.key],
     sort.direction,
     (a, b) =>
       a.name.localeCompare(b.name) || a.playerId.localeCompare(b.playerId),
@@ -212,6 +228,14 @@ export function PlayerMarket({
             onChange={(e) => setMax(e.target.value)}
           />
         </label>
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={tradable}
+            onChange={(e) => setTradable(e.target.checked)}
+          />
+          Tradable now
+        </label>
         <button
           className="button button-light"
           onClick={() => {
@@ -220,6 +244,7 @@ export function PlayerMarket({
             setTeam('');
             setMin('');
             setMax('');
+            setTradable(false);
             setSort(DEFAULT_SORT);
           }}
         >
@@ -284,6 +309,7 @@ export function PlayerMarket({
                     <span className="position-tag">{p.position}</span>
                   </td>
                   <td>{teamLabel(p)}</td>
+                  <td>{lockOf(p) <= now ? 'Locked' : lockTime(lockOf(p))}</td>
                   <td>{money(p.priceCents)}</td>
                   <td>{percent(p.changePercent)}</td>
                   <td>{p.recentPoints?.toFixed(2) ?? 'Unavailable'}</td>

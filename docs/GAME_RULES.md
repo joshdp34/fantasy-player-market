@@ -41,7 +41,7 @@ Require one account per participant. D03 accepts Google login. D19 lets any sign
 
 ## Published prices
 
-Under formula `fpm-v1`, trades execute at the current published price, which stays fixed throughout an open trading period. Under `fpm-v2` (accepted D32), each trade moves its player's price until the week's cutoff, and each share executes at the live price it meets. A preview is informational and does not reserve shares, cash or a price; a confirmed `fpm-v2` trade carries the previewed amount as its limit.
+Under formula `fpm-v1`, trades execute at the current published price, which stays fixed throughout an open trading period. Under `fpm-v2` (accepted D32), each trade moves its player's price until he locks (D35), and each share executes at the live price it meets. A preview is informational and does not reserve shares, cash or a price; a confirmed `fpm-v2` trade carries the previewed amount as its limit.
 
 The pricing model in PRICING_MODEL.md defines initial prices and weekly updates. An execution request carries a price-version identifier. If that version is stale, reject it and require a fresh preview; do not silently execute at a different price.
 
@@ -83,13 +83,13 @@ Recheck every trade precondition within the atomic mutation. Concurrent requests
 
 ## Market schedule
 
-The intended cycle is Tuesday publication and reopening, trading until the first NFL kickoff for that week, a locked market during the games, and the next Tuesday settlement. The kickoff comes from the NFL schedule; it is not hard-coded to Thursday. Store absolute timestamps in UTC and display the user's local time.
+The intended cycle is Tuesday publication and reopening, trading in each player until his team's first kickoff of the week (D35), a closed market after the week's last kickoff, and the next Tuesday settlement. Kickoffs come from the NFL schedule; they are not hard-coded to Thursday. Store absolute timestamps in UTC and display the user's local time.
 
-Only OPEN permits trading, and only while server time is strictly less than closes_at. At the deadline, trading fails even if the periodic task has not updated the displayed state. PAUSED, DRAFT, LOCKED, SETTLING and COMPLETED reject new trades.
+Only OPEN permits trading, and only while server time is strictly less than both closes_at, the week's last game, and the player's lock. At either deadline, trading fails even if the periodic task has not updated the displayed state. PAUSED, DRAFT, LOCKED, SETTLING and COMPLETED reject new trades. Members order a locked player, and any player once the week closes; orders fill after the week settles (D28).
 
 Normal progression is DRAFT to OPEN to LOCKED to SETTLING. A successful publication finishes that period and opens the next eligible period, or marks the competition COMPLETED after its final period. A continuous competition instead enters the offseason after week 18, with trading closed until an administrator opens week 1 of the next season (D17). Incomplete data keeps trading closed. Administrator pause/resume must not bypass the deadline. Detailed postponement/cancellation and resume policies are D08.
 
-Publication starts Tuesday in America/Chicago after final data is complete. Accepted D14 opens the next market immediately on administrator publication when its cutoff is still in the future; no fixed opening hour applies. A new period whose deadline has passed stays locked.
+Publication starts Tuesday in America/Chicago after final data is complete. Under D36 the market job publishes as soon as the week's preview is ready and Tuesday has come; an administrator can also publish by hand. Publication opens the next week immediately (D14); no fixed opening hour applies. Players whose games have already started that week stay locked, and a week whose last game has started stays closed.
 
 ## Performance observations
 
@@ -141,7 +141,7 @@ The pool covers Division I players with at least five games in the current seaso
 
 Fantasy points use the Yahoo formula in PRICING_MODEL.md, and a rating uses the five most recent observations instead of three.
 
-A week scores regular-season games that tip from Monday through Sunday in America/Chicago. Trading closes at the week's first timed regular-season tip-off. Postponed, canceled and untimed games do not set the cutoff. Members place D28 orders while the week is locked. Publication does not wait for Tuesday: once every game of the week is final and imported, the administrator can publish, and the next week opens at once. The competition covers the regular season only. Its final week is the last week with a regular-season game, and conference tournaments and later games produce no market period and no observations.
+A week scores regular-season games that tip from Monday through Sunday in America/Chicago. Each player locks at his team's first timed regular-season tip-off of the week, and the week closes at its last (D35). Postponed, canceled and untimed games set no lock. Members place D28 orders for locked players and after the week closes. Publication does not wait for Tuesday: once every game of the week is final and imported, the market job publishes (D36), and the next week opens at once. The competition covers the regular season only. Its final week is the last week with a regular-season game, and conference tournaments and later games produce no market period and no observations.
 
 | Situation | Treatment |
 | --- | --- |

@@ -53,7 +53,9 @@ test('shows a basketball competition with its positions, stats and rules', async
 
   await page.getByRole('link', { name: 'Jordan Vale', exact: true }).click();
   await expect(
-    page.getByText(/Each trade moves the price until the week's first tip-off/),
+    page.getByText(
+      /Each trade moves the price until his team's first tip-off of the week/,
+    ),
   ).toBeVisible();
   await expect(page.getByText('Hillcrest at Lakeside')).toBeVisible();
   await expect(page.getByText('Lakeside at Riverton')).toBeVisible();
@@ -79,7 +81,9 @@ test('shows a basketball competition with its positions, stats and rules', async
     .getByRole('navigation', { name: 'Competition navigation' })
     .getByRole('link', { name: 'Rules', exact: true })
     .click();
-  await expect(page.getByText(/first tip-off, each trade moves/)).toBeVisible();
+  await expect(
+    page.getByText(/Until a player locks, each trade moves his price/),
+  ).toBeVisible();
   await expect(page.getByText(/conference tournament/)).toBeVisible();
   await expect(page.getByLabel('Fifth-newest points')).toHaveValue('15');
   await expect(page.getByLabel('Sixth-newest points')).toHaveCount(0);

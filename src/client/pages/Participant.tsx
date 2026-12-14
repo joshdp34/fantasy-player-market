@@ -29,6 +29,7 @@ import {
   seasonLabel,
   sportOf,
   teamLabel,
+  isLocked,
 } from '../api/participant';
 import { RecentPoints } from '../components/RecentPoints';
 
@@ -187,11 +188,20 @@ export function Participant({
           : status !== 'OPEN'
             ? 'Trading is closed for this period.'
             : '';
-  // D28: between a week's cutoff and its settlement, members place orders.
+  // D28: between a week's close and its settlement, members place orders.
+  // D35: they also order a player who is locked while the week is open.
+  const researched = playerId
+    ? market?.prices.find((p) => p.playerId === playerId)
+    : undefined;
+  const playerLocked =
+    status === 'OPEN' &&
+    !!researched &&
+    !!market &&
+    isLocked(researched, market, serverNow);
   const orderable =
     !error &&
     market?.memberStatus === 'ACTIVE' &&
-    (status === 'LOCKED' || status === 'SETTLING');
+    (status === 'LOCKED' || status === 'SETTLING' || playerLocked);
   const titles: Record<string, string> = {
     dashboard: 'Your season at a glance',
     market: 'The player market',
@@ -256,7 +266,8 @@ export function Participant({
           {market && status !== 'OFFSEASON' && (
             <span>
               {' '}
-              Week {market.week} · Cutoff {time(market.cutoff)} CT
+              Week {market.week} · Players lock at their first {sport.gameStart}{' '}
+              · Week closes {time(market.cutoff)} CT
             </span>
           )}{' '}
           {status === 'OPEN' && market && (
@@ -266,7 +277,7 @@ export function Participant({
                 0,
                 Math.floor(((market.cutoff - serverNow) % 3600000) / 60000),
               )}
-              m left
+              m left in the week
             </span>
           )}
         </div>
@@ -307,7 +318,12 @@ export function Participant({
               market={data.market}
               portfolio={data.portfolio}
               session={session}
-              blocked={blocked}
+              blocked={
+                blocked ||
+                (playerLocked
+                  ? `This player's ${sport.gameStart} this week has started. Place an order below; it fills after the week settles.`
+                  : '')
+              }
               orderable={orderable}
               refresh={load}
             />
@@ -317,15 +333,24 @@ export function Participant({
             <>
               {orderable && (
                 <p className="notice" role="status">
-                  Week {market!.week} is locked while its games are played.
+                  Week {market!.week} is closed while its last games are played.
                   Choose a player to place an order. Orders fill after this week
                   settles, starting from next week's opening prices.
+                </p>
+              )}
+              {status === 'OPEN' && (
+                <p className="notice" role="status">
+                  Each player locks at his team's first {sport.gameStart} this
+                  week. Choose a locked player to place an order; it fills after
+                  the week settles.
                 </p>
               )}
               <PlayerMarket
                 competitionId={competitionId}
                 players={data.market.prices}
                 league={data.market.league}
+                cutoff={data.market.cutoff}
+                now={serverNow}
               />
             </>
           ) : view === 'portfolio' ? (
@@ -344,9 +369,11 @@ export function Participant({
               <section className="work-card">
                 <h2>One portfolio for the season</h2>
                 <p>
-                  Trade whole shares before the server cutoff.{' '}
+                  Trade whole shares in a player until his team's first{' '}
+                  {sport.gameStart} of the week, when he locks. The week closes
+                  at its last {sport.gameStart}.{' '}
                   {data.market.formulaVersion === 'fpm-v2'
-                    ? `Until the week's first ${sport.gameStart}, each trade moves its player's price: buying raises it and selling lowers it, by up to 15% a week.`
+                    ? `Until a player locks, each trade moves his price: buying raises it and selling lowers it, by up to 15% a week.`
                     : 'This week trades at published prices; demand changes the price when the week settles.'}{' '}
                   Your starting virtual cash is{' '}
                   {money(data.portfolio.startingCashCents)}. Cash and shares
@@ -356,14 +383,16 @@ export function Participant({
                   after joining.
                 </p>
                 <p>
-                  Between a week's cutoff and its settlement, you can place
-                  orders. They fill after the week settles, oldest first,
-                  starting from the next week's opening prices.
+                  You can place orders for a locked player, and for any player
+                  after the week closes. They fill after the week settles,
+                  oldest first, starting from the next week's opening prices.
+                  Settlement publishes automatically once every game is final
+                  and the data checks pass.
                 </p>
                 <p>
                   {sport.publication === 'TUESDAY'
-                    ? 'Delayed games keep the market locked. Canceled games require an administrator resolution. Publication on Tuesday or later opens the next market when its cutoff has not passed.'
-                    : `A week's cutoff is its first scheduled regular-season ${sport.gameStart}; postponed and canceled games do not count. Once every game is final, publication opens the next week at once, and conference tournament and postseason games are not scored.`}
+                    ? 'A delayed or canceled game locks its two teams at once, and a canceled game requires an administrator resolution. Publication on Tuesday or later opens the next week.'
+                    : `Locks use scheduled regular-season games; postponed and canceled games do not count. Once every game is final, publication opens the next week at once, and conference tournament and postseason games are not scored.`}
                 </p>
                 <p>
                   <Link to="/rules">Read the general trading rules</Link>.

@@ -1,14 +1,27 @@
 import { AuthError } from '../auth/security';
-import { latestSchedule, scheduleExpiry, weekSchedule } from './schedule';
+import { latestSchedule, scheduleExpiry, weekLocks } from './schedule';
 import type { League } from './league';
 
+/** Each competition player's lock for a period: his team's lock (D35), or
+ * the period's close when his team has no game that week. */
+const playerLocksSql = `SELECT cp.player_id,MIN(COALESCE(t.value,?),?) AS locks_at FROM competition_players cp
+  JOIN players a ON a.id=cp.player_id LEFT JOIN json_each(?) t ON t.key=a.team WHERE cp.competition_id=?`;
+
+/**
+ * Applies the latest schedule to the current period. The first refresh of a
+ * period sets every player's lock (D35): it moves the close from the week's
+ * first game to its last and reopens a week that locked at its first game.
+ * Later refreshes only move locks and the close earlier.
+ */
 export async function refreshMarketDeadline(
   db: D1Database,
   competitionId: string,
 ) {
   const row = await db
     .prepare(
-      `SELECT c.league,p.season,p.id,p.week,p.status,p.closes_at,p.schedule_expires_at FROM competitions c JOIN market_periods p ON p.id=c.current_period_id AND p.competition_id=c.id WHERE c.id=? AND c.status='ACTIVE'`,
+      `SELECT c.league,p.season,p.id,p.week,p.status,p.closes_at,p.player_locks_at,
+        EXISTS(SELECT 1 FROM settlement_runs r WHERE r.market_period_id=p.id) AS settling
+      FROM competitions c JOIN market_periods p ON p.id=c.current_period_id AND p.competition_id=c.id WHERE c.id=? AND c.status='ACTIVE'`,
     )
     .bind(competitionId)
     .first<{
@@ -18,12 +31,18 @@ export async function refreshMarketDeadline(
       week: number;
       status: string;
       closes_at: number;
-      schedule_expires_at: number | null;
+      player_locks_at: number | null;
+      settling: number;
     }>();
-  if (!row || !['DRAFT', 'OPEN', 'PAUSED'].includes(row.status)) return;
+  if (!row) return;
+  const initial =
+    row.player_locks_at === null &&
+    !row.settling &&
+    ['DRAFT', 'OPEN', 'PAUSED', 'LOCKED'].includes(row.status);
+  if (!initial && !['DRAFT', 'OPEN', 'PAUSED'].includes(row.status)) return;
   const now = Date.now();
   // An elapsed deadline is enforced before any reschedule is considered.
-  if (row.closes_at <= now) {
+  if (!initial && row.closes_at <= now) {
     await db
       .prepare(
         "UPDATE market_periods SET status='LOCKED' WHERE id=? AND status IN ('DRAFT','OPEN','PAUSED') AND closes_at<=CAST(unixepoch('subsec')*1000 AS INTEGER)",
@@ -32,39 +51,11 @@ export async function refreshMarketDeadline(
       .run();
     return;
   }
+  let schedule: Awaited<ReturnType<typeof latestSchedule>>,
+    locks: ReturnType<typeof weekLocks>;
   try {
-    const schedule = await latestSchedule(db, row.season, row.league);
-    const week = weekSchedule(schedule.data, row.week);
-    const cutoff = Math.min(row.closes_at, week.cutoff); // Tightening is safe; later moves need explicit approval.
-    const expires = scheduleExpiry(schedule.data, cutoff);
-    const unsafe = week.games.some((g) => g.status !== 'SCHEDULED');
-    await db.batch([
-      db
-        .prepare(
-          `UPDATE market_periods SET closes_at=MIN(closes_at,?),schedule_expires_at=?,status=CASE
-        WHEN MIN(closes_at,?)<=CAST(unixepoch('subsec')*1000 AS INTEGER) OR ?=1 THEN 'LOCKED'
-        WHEN ?<=CAST(unixepoch('subsec')*1000 AS INTEGER) AND status='OPEN' THEN 'PAUSED' ELSE status END
-        WHERE id=? AND status IN ('DRAFT','OPEN','PAUSED')`,
-        )
-        .bind(cutoff, expires, cutoff, Number(unsafe), expires, row.id),
-      db
-        .prepare(
-          `INSERT INTO audit_logs(id,competition_id,action,reason,details_json) SELECT ?,?,'SCHEDULE_REFRESHED','Imported schedule applied',? WHERE ?<>? OR ?=1`,
-        )
-        .bind(
-          crypto.randomUUID(),
-          competitionId,
-          JSON.stringify({
-            periodId: row.id,
-            scheduleId: schedule.id,
-            cutoff,
-            expires,
-          }),
-          row.closes_at,
-          cutoff,
-          Number(unsafe),
-        ),
-    ]);
+    schedule = await latestSchedule(db, row.season, row.league);
+    locks = weekLocks(schedule.data, row.week, now);
   } catch (error) {
     if (!(error instanceof AuthError)) throw error;
     // Missing or disrupted schedules stop trading; they cannot reopen a period.
@@ -74,7 +65,92 @@ export async function refreshMarketDeadline(
       )
       .bind(row.id)
       .run();
+    return;
   }
+  const closesAt = initial
+    ? locks.closesAt
+    : Math.min(row.closes_at, locks.closesAt);
+  const expires = scheduleExpiry(
+    schedule.data,
+    Math.min(closesAt, locks.nextLock),
+  );
+  const teams = JSON.stringify(locks.teams);
+  const audit = (action: string, reason: string, when: string) =>
+    db
+      .prepare(
+        `INSERT INTO audit_logs(id,competition_id,action,reason,details_json) SELECT ?,?,?,?,? WHERE ${when}`,
+      )
+      .bind(
+        crypto.randomUUID(),
+        competitionId,
+        action,
+        reason,
+        JSON.stringify({
+          periodId: row.id,
+          scheduleId: schedule.id,
+          cutoff: closesAt,
+          expires,
+        }),
+      );
+  if (initial) {
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE market_periods SET player_locks_at=?,closes_at=MAX(?,opens_at+1),schedule_expires_at=?,status=CASE
+          WHEN MAX(?,opens_at+1)<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'LOCKED'
+          WHEN ?<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN CASE WHEN status IN ('OPEN','LOCKED') THEN 'PAUSED' ELSE status END
+          WHEN status='LOCKED' THEN 'OPEN' ELSE status END
+          WHERE id=? AND player_locks_at IS NULL AND status IN ('DRAFT','OPEN','PAUSED','LOCKED')
+            AND NOT EXISTS(SELECT 1 FROM settlement_runs WHERE market_period_id=?)`,
+        )
+        .bind(now, closesAt, expires, closesAt, expires, row.id, row.id),
+      db
+        .prepare(
+          `INSERT INTO period_player_locks(competition_id,market_period_id,player_id,locks_at)
+          SELECT ?,?,l.player_id,l.locks_at FROM (${playerLocksSql} GROUP BY cp.player_id) l
+          WHERE EXISTS(SELECT 1 FROM market_periods WHERE id=? AND player_locks_at=?)
+          ON CONFLICT DO NOTHING`,
+        )
+        .bind(
+          competitionId,
+          row.id,
+          closesAt,
+          closesAt,
+          teams,
+          competitionId,
+          row.id,
+          now,
+        ),
+      audit(
+        'PLAYER_LOCKS_SET',
+        'Players lock at their first game of the week (D35)',
+        '1',
+      ),
+    ]);
+    return;
+  }
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE period_player_locks SET locks_at=n.locks_at FROM (${playerLocksSql} GROUP BY cp.player_id) n
+        WHERE period_player_locks.competition_id=? AND period_player_locks.market_period_id=?
+          AND period_player_locks.player_id=n.player_id AND n.locks_at<period_player_locks.locks_at`,
+      )
+      .bind(closesAt, closesAt, teams, competitionId, competitionId, row.id),
+    db
+      .prepare(
+        `UPDATE market_periods SET closes_at=MIN(closes_at,?),schedule_expires_at=?,status=CASE
+        WHEN MIN(closes_at,?)<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'LOCKED'
+        WHEN ?<=CAST(unixepoch('subsec')*1000 AS INTEGER) AND status='OPEN' THEN 'PAUSED' ELSE status END
+        WHERE id=? AND status IN ('DRAFT','OPEN','PAUSED')`,
+      )
+      .bind(closesAt, expires, closesAt, expires, row.id),
+    audit(
+      'SCHEDULE_REFRESHED',
+      'Imported schedule applied',
+      `${row.closes_at}<>${closesAt}`,
+    ),
+  ]);
 }
 
 export async function changeMarketState(
@@ -124,24 +200,19 @@ export async function changeMarketState(
   if (action === 'resume') {
     if (row.closes_at <= Date.now()) target = 'LOCKED';
     else {
-      const schedule = await latestSchedule(db, row.season, row.league),
-        week = weekSchedule(schedule.data, row.week);
-      cutoff = Math.min(cutoff, week.cutoff);
-      expires = scheduleExpiry(
-        schedule.data,
-        Math.min(row.closes_at, week.cutoff),
-      );
+      // D35: games already played lock only their own players, so a week
+      // with results can resume while later games remain.
+      const now = Date.now(),
+        schedule = await latestSchedule(db, row.season, row.league),
+        locks = weekLocks(schedule.data, row.week, now);
+      cutoff = Math.min(cutoff, locks.closesAt);
+      expires = scheduleExpiry(schedule.data, Math.min(cutoff, locks.nextLock));
       scheduleId = schedule.id;
-      if (
-        week.games.some((g) => g.status !== 'SCHEDULED') ||
-        week.cutoff <= Date.now() ||
-        expires <= Date.now() ||
-        (row.not_before ?? 0) > Date.now()
-      )
+      if (cutoff <= now || expires <= now || (row.not_before ?? 0) > now)
         throw new AuthError(
           409,
           'RESUME_UNSAFE',
-          'Resume requires a fresh schedule, no game results, and a future cutoff.',
+          'Resume requires a fresh schedule and a game still to start this week.',
         );
       target = 'OPEN';
     }

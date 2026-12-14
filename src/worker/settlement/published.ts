@@ -48,6 +48,7 @@ publishedMarketRoutes.get('/:competitionId/market', async (c) => {
       'liveOpening',CASE WHEN s.formula_version='fpm-v2' AND p.opening_price_version_id=v.id THEN COALESCE(oo.quantity,0) END,
       'liveNet',CASE WHEN s.formula_version='fpm-v2' AND p.opening_price_version_id=v.id THEN COALESCE(d.shares_bought-d.shares_sold,0) END,
       'name',a.display_name,'position',a.position,'team',a.team,'teamName',tn.name,'playerStatus',a.status,'buyEnabled',cp.buy_enabled*cp.is_tradeable,'sellEnabled',cp.sell_enabled*cp.is_tradeable,
+      'locksAt',COALESCE(pl.locks_at,CASE WHEN p.player_locks_at IS NULL THEN p.closes_at ELSE 0 END),
       'rating',mp.performance_rating,'targetDollars',mp.performance_target_dollars,'changePercent',mp.percentage_change,'recentPoints',json_extract(mp.explanation_json,'$.observations[0].fantasyPoints'),
       'recentGames',json((SELECT json_group_array(json_object('points',json_extract(o.value,'$.fantasyPoints'),'kickoffAt',json_extract(o.value,'$.kickoffAt'))) FROM (SELECT value FROM json_each(mp.explanation_json,'$.observations') ORDER BY key) o)),
       'closedDemand',CASE WHEN v.kind='SETTLEMENT' THEN mp.net_demand ELSE NULL END,'closedVolume',CASE WHEN v.kind='SETTLEMENT' THEN mp.shares_bought+mp.shares_sold ELSE NULL END,'openingShares',CASE WHEN v.kind='SETTLEMENT' THEN mp.starting_shares_outstanding ELSE NULL END) AS body
@@ -60,6 +61,7 @@ publishedMarketRoutes.get('/:competitionId/market', async (c) => {
       LEFT JOIN period_opening_ownership oo ON oo.competition_id=mp.competition_id AND oo.market_period_id=p.id AND oo.player_id=mp.player_id
       LEFT JOIN period_player_demand d ON d.competition_id=mp.competition_id AND d.market_period_id=p.id AND d.player_id=mp.player_id
       LEFT JOIN team_names tn ON tn.league=c.league AND tn.team_id=a.team
+      LEFT JOIN period_player_locks pl ON pl.competition_id=mp.competition_id AND pl.market_period_id=p.id AND pl.player_id=mp.player_id
       WHERE c.id=? ORDER BY mp.player_id`,
     ).bind(session.user.id, competitionId),
   ]);

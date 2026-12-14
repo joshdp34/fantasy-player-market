@@ -85,6 +85,15 @@ export function evaluateTrade(
     now >= state.competitionEndsAt
   )
     fail('MARKET_CLOSED', 'Trading is closed for this period.');
+  // D35: a player locks at his team's first game of the week.
+  else if (
+    state.locksAt !== undefined &&
+    (state.locksAt === null || now >= state.locksAt)
+  )
+    fail(
+      'PLAYER_LOCKED',
+      "This player's game has started this week. Place an order to trade after the week settles.",
+    );
   if (
     !state.periodId ||
     !state.priceVersionId ||

@@ -21,8 +21,8 @@ interface Order {
 }
 
 /**
- * D28: while a week is locked, members place orders that fill after it
- * settles, starting from the next week's opening prices. Under D32 each fill
+ * D28 and D35: while a week or its player is locked, members place orders
+ * that fill after the week settles, starting from the next week's opening prices. Under D32 each fill
  * moves the price like any other trade.
  */
 export function OrderForm({
@@ -74,10 +74,9 @@ export function OrderForm({
     <section className="work-card" aria-labelledby="order-title">
       <h2 id="order-title">Place an order</h2>
       <p>
-        This week is locked while its games are played. Orders fill after the
-        week settles, oldest first, starting from next week's opening prices, so
-        the price below is a guide. The current price is{' '}
-        {money(player.priceCents)}.
+        This player is locked until the week settles. Orders fill after the week
+        settles, oldest first, starting from next week's opening prices, so the
+        price below is a guide. The current price is {money(player.priceCents)}.
       </p>
       <div className="account-card-form">
         <label htmlFor="order-side">Order</label>

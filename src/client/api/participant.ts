@@ -80,6 +80,8 @@ export interface Player {
   recentPoints: number | null;
   /** Points in each game the current price used, newest first. */
   recentGames?: RecentGame[];
+  /** D35: when the player locks this week, at his team's first game. */
+  locksAt?: number;
   closedDemand: number | null;
   closedVolume: number | null;
   openingShares: number | null;
@@ -230,6 +232,18 @@ export const time = (value: number | string) =>
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(value));
+/** A lock time in Central time, as a short weekday and time. */
+export const lockTime = (value: number) =>
+  new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    weekday: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(value));
+/** D35: whether a player is locked. Players lock at the week's close when the
+ * response has no player lock. */
+export const isLocked = (player: Player, market: Market, now: number) =>
+  now >= (player.locksAt ?? market.cutoff);
 export const base = (id: string) =>
   `/api/competitions/${encodeURIComponent(id)}`;
 export const path = (id: string, view = 'dashboard') =>

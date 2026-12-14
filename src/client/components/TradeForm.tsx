@@ -53,6 +53,7 @@ const resolvedCodes = new Set([
   'STALE_PRICE',
   'PRICE_CHANGED',
   'MARKET_CLOSED',
+  'PLAYER_LOCKED',
   'PLAYER_UNAVAILABLE',
   'INSUFFICIENT_CASH',
   'INSUFFICIENT_SHARES',
@@ -82,7 +83,7 @@ export function TradeForm({
   player: Player;
   version: string;
   blocked: string;
-  /** D32: the price moves with each trade until the first game starts. */
+  /** D32: the price moves with each trade until the player locks (D35). */
   live?: boolean;
   /** The sport's word for a game's start: kickoff or tip-off. */
   gameStart?: string;
@@ -225,8 +226,9 @@ export function TradeForm({
       {live ? (
         <p>
           Current share price: {money(player.priceCents)}. Each trade moves the
-          price until the week's first {gameStart}, and a larger order pays a
-          little more for each share it adds. No real money is involved.
+          price until his team's first {gameStart} of the week, and a larger
+          order pays a little more for each share it adds. No real money is
+          involved.
         </p>
       ) : (
         <p>

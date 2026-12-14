@@ -118,7 +118,7 @@ if ($ForgetToken) {
 }
 
 # 1. Which weeks to import: each active competition whose current week has
-#    passed its cutoff and is not settled yet.
+#    closed at its last game and is not settled yet.
 Write-Host 'Checking the hosted market...'
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 $competitions = @(Invoke-HostedQuery @"
@@ -201,23 +201,24 @@ try {
   Remove-Item Env:FPM_IMPORT_TOKEN -ErrorAction SilentlyContinue
 }
 
-# 4-6. What is left for you on the site.
+# 4-5. What happens next. The market job prepares and publishes the week
+# on its own (D36); the site is for checking it.
 foreach ($r in $uploaded) {
   $week = $r.Week
   Write-Host ''
   Write-Host "$($r.Sport.Name) week $week statistics are uploaded." -ForegroundColor Green
-  Write-Host 'Still to do on the site:' -ForegroundColor Cyan
-  foreach ($c in $r.Due) {
-    Write-Host "  Market administration for $($c.name): $Site/admin/$($c.id)/market"
-  }
-  $opens = if ($r.Key -eq 'NFL') { "Publishing is final and opens`n     from Tuesday, Chicago time. Week $($week + 1) then opens." } else { "Publishing is final. Week $($week + 1)`n     opens at once and queued orders fill." }
+  $when = if ($r.Key -eq 'NFL') { "from Tuesday, Chicago time" } else { "within about 10 minutes" }
   Write-Host @"
-  4. Under Weekly settlement, prepare the week $week preview. Check that no price
-     moves more than 15%, the top ten standings look right, and no player's
-     price looks wrong.
-  5. Publish: enter a reason and confirm twice. $opens
-  6. Optional: double-click "Simulated trades.cmd" so the simulated users
-     rebalance for week $($week + 1).
+  The market job prepares and publishes week $week by itself, $when.
+  Week $($week + 1) then opens and queued orders fill.
+  4. Optional: check the settlement under Weekly settlement:
+"@
+  foreach ($c in $r.Due) {
+    Write-Host "     $($c.name): $Site/admin/$($c.id)/market"
+  }
+  Write-Host @"
+  5. Optional: once week $($week + 1) is open, double-click "Simulated trades.cmd"
+     so the simulated users rebalance.
 "@
 }
 if ($skipped) { exit 1 }

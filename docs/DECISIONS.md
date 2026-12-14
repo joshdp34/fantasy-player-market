@@ -375,6 +375,24 @@ Accepted by the user on December 9, 2026, for the NFL and men's college basketba
 
 Migration 0024 lets a settings version store no maximum (`maximum_price_cents` NULL) and makes that the default. Each draft or active competition gets a new settings version without the cap. Under the settings-version rule, a period that is already open settles with the $200 cap it opened with, and the cap is gone from the next period on. Published prices and their replays keep the cap they used. A price of $200 can reach $230 the next week.
 
+## D35: Players lock at their own games
+
+Accepted by the user on December 14, 2026, for the NFL and men's college basketball. The whole market no longer locks at a week's first game. Each player locks at his team's first game of the week, and the week closes at its last game. Until a player locks, members trade him at his live price; after that his price is frozen until settlement, and members can place D28 orders for him, which fill after the week settles. A player whose team has no game that week, or who has no team, locks when the week closes. This replaces the rule that the week's first game is every player's cutoff, and it lets the D32 live price of a player move until his own lock.
+
+- A team locks at the earliest start of its games that week. For NCAAM these are the games that count for the week (D33), so a postponed or canceled game locks nobody. An NFL game that is postponed, canceled or without a confirmed time locks its two teams at once, and a canceled game still needs an administrator resolution before settlement (D08).
+- Locks only move earlier. A schedule refresh can move a lock earlier, and a player who changes teams takes the earlier of the two locks; nothing reopens a locked player.
+- The market job sets every player's lock the first time it sees a period, then rechecks them every five minutes. Until the locks are set, every player locks at the week's first game, as before. Setting them is the one change that may move the week's close later and reopen a week that locked at its first game, which is how a week published after its first game still trades. A player missing from the locks after they are set cannot be traded that week.
+- An order fills once the next week is open and its player is not locked. Simulated users (D31) trade open players and place orders for locked ones.
+- Pause and resume work until the week closes. Resume no longer requires a week with no results, because games already played lock only their own players.
+
+Migration 0025 adds `period_player_locks` and `market_periods.player_locks_at`, with triggers that stop a lock from moving later and allow the close to move later only while the locks are first set. On December 14 it applied to NCAAM week 8, which had opened locked, and NFL week 14 before its Monday night game.
+
+## D36: Automatic publication
+
+Accepted by the user on December 14, 2026, for the NFL and men's college basketball. The market job publishes a week's settlement as soon as its preview is ready and its publication time has come: at once for NCAAM, and Tuesday or later in America/Chicago for the NFL (D14). A preview is prepared only after a complete import for the week passes its checks, so the import is the step that starts publication. This replaces the rule that Cron prepares previews and only an administrator publishes. An administrator can still prepare and publish by hand, and a hand publication that comes first is kept.
+
+The audit log records an automatic publication with no actor and the reason "Published automatically when the settlement was ready (D36)". Additions an administrator requests after the import enter at the following settlement, because the week has usually published by then.
+
 ## Step 1 status
 
 Rule documentation and the reference fixture are complete. D01 and D16 record the user's answers. Remaining proposals are identified at their dependent build steps; they have not been silently approved. No new rule decision is needed to scaffold the app in step 2.

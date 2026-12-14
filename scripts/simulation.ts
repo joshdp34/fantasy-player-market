@@ -4,7 +4,8 @@
  * Simulated user k puts (100 - k)% of their portfolio value into the
  * best-value players (performance rating per dollar) and the rest into random
  * players, then makes only the sales and purchases needed to get there. An
- * open market trades at once; a locked week places D28 orders. Every trade
+ * open market trades at once; a locked week, or a locked player in an open
+ * week (D35), places D28 orders. Every trade
  * goes through the app's rule evaluation and atomic snapshot check.
  */
 import { AuthError, hash, type AuthSession } from '../src/worker/auth/security';
@@ -407,6 +408,9 @@ export async function runSimulation(
       let evaluated = evaluate(quantity);
       const stop = evaluated.violations.find((v) => STOP_CODES.has(v.code));
       if (stop) throw new AuthError(409, stop.code, stop.message);
+      // D35: a player whose game has started takes an order instead.
+      if (evaluated.violations.some((v) => v.code === 'PLAYER_LOCKED'))
+        return order(userId, playerId, delta);
       while (!evaluated.allowed && quantity > 1)
         evaluated = evaluate(--quantity);
       if (!evaluated.allowed) return 'skipped';

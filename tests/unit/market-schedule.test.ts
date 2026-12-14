@@ -5,6 +5,7 @@ import {
   publicationTime,
   scheduleExpiry,
   scheduleSchema,
+  weekLocks,
   weekSchedule,
   type Schedule,
 } from '../../src/worker/settlement/schedule';
@@ -90,4 +91,83 @@ it('sets basketball weeks from timed regular-season games only (D33)', () => {
   expect(scheduleExpiry(data, week.cutoff)).toBe(
     Date.parse('2025-12-03T00:00:00Z'),
   );
+});
+
+it('locks each team at its first game and closes the week at the last (D35)', () => {
+  const game = (
+    id: string,
+    homeTeam: string,
+    awayTeam: string,
+    kickoffAt: string | null,
+    status: Schedule['games'][number]['status'] = 'SCHEDULED',
+  ) => ({ id, week: 14, homeTeam, awayTeam, kickoffAt, status });
+  const nfl: Schedule = {
+    season: 2026,
+    retrievedAt: '2026-12-10T12:00:00Z',
+    source: 'https://example.test',
+    complete: true,
+    games: [
+      game('thu', 'KC', 'BUF', '2026-12-11T01:15:00Z', 'FINAL'),
+      game('sun', 'DAL', 'NYG', '2026-12-13T18:00:00Z'),
+      game('mon', 'SF', 'SEA', '2026-12-15T01:15:00Z'),
+      game('ppd', 'MIA', 'NYJ', '2026-12-13T18:00:00Z', 'POSTPONED'),
+    ],
+  };
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const locks = weekLocks(nfl, 14, now);
+  expect(locks.teams).toEqual({
+    KC: Date.parse('2026-12-11T01:15:00Z'),
+    BUF: Date.parse('2026-12-11T01:15:00Z'),
+    DAL: Date.parse('2026-12-13T18:00:00Z'),
+    NYG: Date.parse('2026-12-13T18:00:00Z'),
+    SF: Date.parse('2026-12-15T01:15:00Z'),
+    SEA: Date.parse('2026-12-15T01:15:00Z'),
+    // An NFL game without a confirmed time locks its teams at once.
+    MIA: now,
+    NYJ: now,
+  });
+  expect(locks.closesAt).toBe(Date.parse('2026-12-15T01:15:00Z'));
+  expect(locks.nextLock).toBe(Date.parse('2026-12-13T18:00:00Z'));
+  expect(() => weekLocks(nfl, 15, now)).toThrow(/no scheduled games/);
+
+  // Basketball: several games per team; postponed and tournament games set no lock.
+  const ncaam = scheduleSchema.parse({
+    league: 'NCAAM',
+    season: 2027,
+    retrievedAt: '2026-12-14T12:00:00Z',
+    source: 'https://example.test',
+    complete: true,
+    weekOneStartsOn: '2026-10-26',
+    games: [
+      {
+        ...game('a', '1', '2', '2026-12-14T16:00:00Z'),
+        week: 8,
+        kind: 'REGULAR',
+      },
+      {
+        ...game('b', '1', '3', '2026-12-17T01:00:00Z'),
+        week: 8,
+        kind: 'REGULAR',
+      },
+      {
+        ...game('c', '4', '5', '2026-12-16T01:00:00Z', 'POSTPONED'),
+        week: 8,
+        kind: 'REGULAR',
+      },
+      {
+        ...game('d', '4', '6', '2026-12-20T20:00:00Z'),
+        week: 8,
+        kind: 'REGULAR',
+      },
+    ],
+  }) as Schedule;
+  const hoops = weekLocks(ncaam, 8, now);
+  expect(hoops.teams).toEqual({
+    '1': Date.parse('2026-12-14T16:00:00Z'),
+    '2': Date.parse('2026-12-14T16:00:00Z'),
+    '3': Date.parse('2026-12-17T01:00:00Z'),
+    '4': Date.parse('2026-12-20T20:00:00Z'),
+    '6': Date.parse('2026-12-20T20:00:00Z'),
+  });
+  expect(hoops.closesAt).toBe(Date.parse('2026-12-20T20:00:00Z'));
 });

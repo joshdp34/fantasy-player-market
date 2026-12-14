@@ -435,25 +435,39 @@ it('keeps delayed and canceled games locked and rejects missing final evidence',
     ),
   ).toEqual({ active_price_version_id: 'v-a' });
 });
-it('Cron prepares but never publishes and records its checkpoint', async () => {
+it('Cron prepares, publishes once ready (D36) and records its checkpoint', async () => {
   await f.lock();
   await runMarketJobs(f.db);
   await runMarketJobs(f.db);
-  expect(
-    await f.first(
-      "SELECT status FROM settlement_runs WHERE competition_id='a'",
-    ),
-  ).toEqual({ status: 'READY' });
+  const run = (await f.first(
+    "SELECT id,status FROM settlement_runs WHERE competition_id='a'",
+  )) as { id: string; status: string };
+  expect(run.status).toBe('PUBLISHED');
   expect(
     await f.first(
       "SELECT active_price_version_id FROM competitions WHERE id='a'",
     ),
-  ).toEqual({ active_price_version_id: 'v-a' });
+  ).toEqual({ active_price_version_id: `price:${run.id}` });
   expect(
     await f.first(
-      "SELECT attempts FROM job_checkpoints WHERE id='market-job:p-a'",
+      "SELECT actor_user_id,reason FROM audit_logs WHERE action='SETTLEMENT_PUBLISHED'",
     ),
-  ).toEqual({ attempts: 1 });
+  ).toEqual({
+    actor_user_id: null,
+    reason: 'Published automatically when the settlement was ready (D36)',
+  });
+  expect(
+    await f.first(
+      "SELECT attempts,json_extract(checkpoint_json,'$.status') AS status FROM job_checkpoints WHERE id='market-job:p-a'",
+    ),
+  ).toEqual({ attempts: 1, status: 'PUBLISHED' });
+  // D35: publication sets a lock for every player in the new week.
+  const locks = (await f.first(
+    "SELECT p.player_locks_at IS NOT NULL AS set_,(SELECT COUNT(*) FROM period_player_locks l WHERE l.market_period_id=p.id) AS n,(SELECT COUNT(*) FROM competition_players WHERE competition_id='a') AS players FROM competitions c JOIN market_periods p ON p.id=c.current_period_id WHERE c.id='a'",
+  )) as { set_: number; n: number; players: number };
+  expect(locks.set_).toBe(1);
+  expect(locks.n).toBe(locks.players);
+  expect(locks.n).toBeGreaterThan(0);
 });
 it('Cron repeats preparation only after new inputs or an hour', async () => {
   // The fixture's other competition has its own checkpoint.
@@ -464,6 +478,11 @@ it('Cron repeats preparation only after new inputs or an hour', async () => {
     );
     return (row as { attempts: number }).attempts;
   };
+  // A failing publication leaves the preview ready, so the job keeps
+  // checking it on the same terms as before D36.
+  await f.run(
+    "CREATE TRIGGER fail_publish BEFORE INSERT ON audit_logs WHEN NEW.action='SETTLEMENT_PUBLISHED' BEGIN SELECT RAISE(ABORT,'injected failure'); END",
+  );
   await f.lock();
   expect(await tick()).toBe(1);
   expect(await tick()).toBe(1);
@@ -499,6 +518,16 @@ it('Cron waits for a completed import of the locked week', async () => {
 });
 it('never reopens an elapsed cutoff after a later reschedule', async () => {
   await f.lock();
+  // The first refresh sets the player locks (D35); the week's only game has
+  // started, so the week stays closed.
+  await refreshMarketDeadline(f.db, 'a');
+  const before = await f.first(
+    "SELECT status,closes_at,player_locks_at FROM market_periods WHERE id='p-a'",
+  );
+  expect(before).toMatchObject({ status: 'LOCKED', closes_at: f.cutoff });
+  const locks = await f.first(
+    "SELECT COUNT(*) n,MAX(locks_at) latest FROM period_player_locks WHERE market_period_id='p-a'",
+  );
   f.schedule.games[0]!.kickoffAt = new Date(
     Date.now() + 86400000,
   ).toISOString();
@@ -510,8 +539,20 @@ it('never reopens an elapsed cutoff after a later reschedule', async () => {
     changeMarketState(f.db, 'a', 'alice', 'resume', 'Later kickoff'),
   ).rejects.toThrow();
   expect(
-    await f.first("SELECT status,closes_at FROM market_periods WHERE id='p-a'"),
-  ).toEqual({ status: 'LOCKED', closes_at: f.cutoff });
+    await f.first(
+      "SELECT status,closes_at,player_locks_at FROM market_periods WHERE id='p-a'",
+    ),
+  ).toEqual(before);
+  expect(
+    await f.first(
+      "SELECT COUNT(*) n,MAX(locks_at) latest FROM period_player_locks WHERE market_period_id='p-a'",
+    ),
+  ).toEqual(locks);
+  await expect(
+    f.run(
+      "UPDATE period_player_locks SET locks_at=locks_at+1 WHERE market_period_id='p-a'",
+    ),
+  ).rejects.toThrow('player lock cannot be extended');
 });
 it('enforces an earlier schedule cutoff immediately without waiting for Cron', async () => {
   f.schedule.games[0]!.kickoffAt = new Date(Date.now() - 1000).toISOString();

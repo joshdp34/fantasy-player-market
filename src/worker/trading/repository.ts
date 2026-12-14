@@ -24,6 +24,8 @@ export interface TradingState {
   sellEnabled: number | null;
   playerStatus: string | null;
   priceCents: number | null;
+  /** D35: when this player locks for the period. Missing in older tests. */
+  locksAt?: number | null;
   /** fpm-v2 (D32) prices move with each trade; fpm-v1 trades at priceCents. */
   formulaVersion?: string | null;
   pricing?: PricingConfig | null;
@@ -55,6 +57,7 @@ const snapshotSql = `SELECT json_patch(json_object(
     'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0) END
   ),json_object('playerId',cp.player_id,'tradeable',cp.is_tradeable,'buyEnabled',cp.buy_enabled,'sellEnabled',cp.sell_enabled,
   'playerStatus',athlete.status,'priceCents',mp.final_price_cents,
+  'locksAt',CASE WHEN p.id IS NOT NULL AND cp.player_id IS NOT NULL THEN COALESCE((SELECT locks_at FROM period_player_locks WHERE competition_id=c.id AND market_period_id=p.id AND player_id=cp.player_id),CASE WHEN p.player_locks_at IS NULL THEN p.closes_at ELSE 0 END) END,
   'openingShares',(SELECT quantity FROM period_opening_ownership WHERE competition_id=c.id AND market_period_id=p.id AND player_id=cp.player_id),
   'netShares',(SELECT shares_bought-shares_sold FROM period_player_demand WHERE competition_id=c.id AND market_period_id=p.id AND player_id=cp.player_id),
   'holdings',json((SELECT json_group_array(json_object('playerId',owned.player_id,'quantity',owned.quantity,'basisCents',owned.total_cost_basis_cents,'priceCents',owned.final_price_cents,
@@ -138,7 +141,9 @@ export function tradeStatements(
           JOIN competition_members m ON m.competition_id=c.id AND m.user_id=?
           WHERE c.id=? AND c.status='ACTIVE' AND m.status='ACTIVE' AND p.status='OPEN'
             AND p.opens_at<=${now} AND p.closes_at>${now} AND c.ends_at>${now}
-            AND (p.schedule_expires_at IS NULL OR p.schedule_expires_at>${now}))
+            AND (p.schedule_expires_at IS NULL OR p.schedule_expires_at>${now})
+            AND COALESCE((SELECT locks_at FROM period_player_locks l WHERE l.competition_id=c.id AND l.market_period_id=p.id AND l.player_id=?),
+              CASE WHEN p.player_locks_at IS NULL THEN p.closes_at ELSE 0 END)>${now})
         THEN 1 ELSE 0 END)`,
       )
       .bind(
@@ -152,6 +157,7 @@ export function tradeStatements(
         scope.userId,
         scope.userId,
         scope.competitionId,
+        input.playerId,
       ),
     db
       .prepare(

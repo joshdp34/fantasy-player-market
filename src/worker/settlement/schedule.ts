@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AuthError, hash } from '../auth/security';
 import { isMonday, scoringWeek } from '../../shared/scoring-week';
+import { refreshMarketDeadline } from './lifecycle';
 
 const gameStatus = z.enum([
   'SCHEDULED',
@@ -172,6 +173,7 @@ export async function storeSchedule(db: D1Database, input: unknown) {
       .bind(id, league, data.season, Date.parse(data.retrievedAt), body, id),
     // Apply earlier cutoffs in the same transaction as the calendar revision.
     // A trade can see either complete state, never the old cutoff with the new calendar.
+    // A period with player locks (D35) is refreshed after this batch instead.
     db
       .prepare(
         `UPDATE market_periods SET closes_at=${deadline},status=CASE
@@ -179,7 +181,7 @@ export async function storeSchedule(db: D1Database, input: unknown) {
       WHEN NOT EXISTS(SELECT 1 FROM json_each(?,'$.games') g WHERE json_extract(g.value,'$.week')=market_periods.week)
         OR EXISTS(SELECT 1 FROM json_each(?,'$.games') g WHERE json_extract(g.value,'$.week')=market_periods.week AND (json_extract(g.value,'$.kickoffAt') IS NULL OR json_extract(g.value,'$.status') IN ('UNKNOWN','POSTPONED','CANCELLED'))) THEN 'PAUSED'
       ELSE status END
-      WHERE season=? AND status IN ('DRAFT','OPEN','PAUSED') AND id IN (SELECT current_period_id FROM competitions WHERE status='ACTIVE' AND league=?)
+      WHERE season=? AND status IN ('DRAFT','OPEN','PAUSED') AND player_locks_at IS NULL AND id IN (SELECT current_period_id FROM competitions WHERE status='ACTIVE' AND league=?)
       AND ?=(SELECT id FROM schedule_snapshots WHERE league=? AND season=? ORDER BY retrieved_at DESC,id DESC LIMIT 1)`,
       )
       .bind(
@@ -206,6 +208,17 @@ export async function storeSchedule(db: D1Database, input: unknown) {
         ]
       : []),
   ]);
+  // D35: periods with player locks take the new calendar through the same
+  // refresh as the market job. A failure is retried by the next job.
+  const { results: locked } = await db
+    .prepare(
+      `SELECT c.id FROM competitions c JOIN market_periods p ON p.id=c.current_period_id
+      WHERE c.status='ACTIVE' AND c.league=? AND p.season=? AND p.player_locks_at IS NOT NULL`,
+    )
+    .bind(league, data.season)
+    .all<{ id: string }>();
+  for (const c of locked)
+    await refreshMarketDeadline(db, c.id).catch(() => null);
   return { id };
 }
 export async function latestSchedule(
@@ -272,6 +285,42 @@ export function weekSchedule(schedule: Schedule, week: number) {
   return {
     games,
     cutoff: Math.min(...games.map((g) => Date.parse(g.kickoffAt!))),
+  };
+}
+/**
+ * D35: when each team's players lock in a week, and when the week closes. A
+ * team locks at its first game of the week and the week closes at its last
+ * game. An NFL game without a confirmed time locks its teams at once. NCAAM
+ * uses the games that count for the week, so a postponed game locks nobody.
+ */
+export function weekLocks(schedule: Schedule, week: number, now: number) {
+  const games = schedule.games.filter(
+    (g) => g.week === week && (schedule.league !== 'NCAAM' || countsForWeek(g)),
+  );
+  const teams: Record<string, number> = {},
+    starts: number[] = [];
+  for (const game of games) {
+    const resolved =
+      game.kickoffAt !== null &&
+      !['UNKNOWN', 'CANCELLED', 'POSTPONED'].includes(game.status);
+    const at = resolved ? Date.parse(game.kickoffAt!) : now;
+    if (resolved) starts.push(at);
+    for (const team of [game.homeTeam, game.awayTeam])
+      teams[team] = Math.min(teams[team] ?? Infinity, at);
+  }
+  if (!starts.length)
+    throw new AuthError(
+      409,
+      'SCHEDULE_UNRESOLVED',
+      'The week has no scheduled games. Trading stays closed.',
+    );
+  const closesAt = Math.max(...starts);
+  const upcoming = Object.values(teams).filter((at) => at > now);
+  return {
+    teams,
+    closesAt,
+    /** The next lock, which decides how fresh the schedule must be. */
+    nextLock: upcoming.length ? Math.min(...upcoming) : closesAt,
   };
 }
 export function scheduleExpiry(schedule: Schedule, cutoff: number) {

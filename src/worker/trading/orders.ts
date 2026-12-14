@@ -5,9 +5,10 @@ import { readTradingState, tradeStatements } from './repository';
 import { evaluateTrade } from './rules';
 
 /**
- * D28: orders placed while a week is locked. They fill at the next week's
- * opening prices through the normal trade checks, never at the locked week's
- * prices, so nobody trades on results already known.
+ * D28: orders placed while a week is locked, and under D35 while the order's
+ * player is locked. They fill after the week settles, through the normal trade
+ * checks, never at the locked week's prices, so nobody trades on results
+ * already known.
  */
 export const orderSchema = z.strictObject({
   side: z.enum(['BUY', 'SELL']),
@@ -58,7 +59,7 @@ export async function listOrders(
   return { orders: results };
 }
 
-/** Places an order while the current week is locked. Retries return the same order. */
+/** Places an order while the week or its player is locked. Retries return the same order. */
 export async function placeOrder(
   db: D1Database,
   competitionId: string,
@@ -89,6 +90,8 @@ export async function placeOrder(
   const state = await db
     .prepare(
       `SELECT c.status,m.status AS memberStatus,p.id AS periodId,p.status AS periodStatus,p.closes_at AS closesAt,
+      CASE WHEN p.id IS NOT NULL AND cp.player_id IS NOT NULL THEN COALESCE((SELECT locks_at FROM period_player_locks l WHERE l.competition_id=c.id AND l.market_period_id=p.id AND l.player_id=cp.player_id),
+        CASE WHEN p.player_locks_at IS NULL THEN p.closes_at ELSE 0 END) END AS locksAt,
       s.maximum_shares_per_player AS maxShares,cp.is_tradeable AS tradeable,cp.buy_enabled AS buyEnabled,cp.sell_enabled AS sellEnabled,a.status AS playerStatus
       FROM competitions c JOIN competition_members m ON m.competition_id=c.id AND m.user_id=?
       LEFT JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id
@@ -103,6 +106,7 @@ export async function placeOrder(
       periodId: string | null;
       periodStatus: string | null;
       closesAt: number | null;
+      locksAt: number | null;
       maxShares: number | null;
       tradeable: number | null;
       buyEnabled: number | null;
@@ -121,13 +125,14 @@ export async function placeOrder(
     state.periodStatus === 'LOCKED' ||
     state.periodStatus === 'SETTLING' ||
     (state.periodStatus === 'OPEN' &&
-      state.closesAt !== null &&
-      state.closesAt <= now);
+      ((state.closesAt !== null && state.closesAt <= now) ||
+        state.locksAt === null ||
+        state.locksAt <= now));
   if (state.status !== 'ACTIVE' || !state.periodId || !locked)
     throw new AuthError(
       409,
       'ORDERS_UNAVAILABLE',
-      "Orders are for the time between a week's cutoff and its settlement. Trade directly while the market is open.",
+      'Orders are for players whose games have started this week. Trade this player directly.',
     );
   if (
     state.tradeable !== 1 ||
@@ -197,7 +202,8 @@ export async function cancelOrder(
 }
 
 /**
- * Fills pending orders once a later week is open: real members first, then
+ * Fills pending orders once a later week is open and their players are not
+ * locked (D35): real members first, then
  * simulated users (D31), oldest first within each group. Each fill is
  * one atomic trade at the open week's prices. An order that cannot fill in
  * full fills the largest quantity that passes every check, or is rejected.
@@ -226,11 +232,13 @@ export async function fillPendingOrders(
     return outcome;
   const { results } = await db
     .prepare(
-      `SELECT o.* FROM pending_orders o JOIN users u ON u.id=o.user_id
-      WHERE o.competition_id=? AND o.status='PENDING' AND o.placed_period_id<>?
+      `SELECT o.* FROM pending_orders o JOIN users u ON u.id=o.user_id JOIN market_periods p ON p.id=?
+      WHERE o.competition_id=? AND o.status='PENDING' AND o.placed_period_id<>p.id
+        AND COALESCE((SELECT locks_at FROM period_player_locks l WHERE l.competition_id=o.competition_id AND l.market_period_id=p.id AND l.player_id=o.player_id),
+          CASE WHEN p.player_locks_at IS NULL THEN p.closes_at ELSE 0 END)>?
       ORDER BY u.is_sim,o.created_at,o.id LIMIT ?`,
     )
-    .bind(competitionId, period.id, limit)
+    .bind(period.id, competitionId, now, limit)
     .all<OrderRow>();
   for (const order of results) {
     const result = await fillOrder(db, order, now);

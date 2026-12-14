@@ -1,5 +1,5 @@
 import { AuthError } from '../auth/security';
-import { prepareSettlement } from './service';
+import { prepareSettlement, publishSettlement } from './service';
 import { refreshMarketDeadline } from './lifecycle';
 import { fillPendingOrders } from '../trading/orders';
 import {
@@ -14,7 +14,25 @@ import { importSchemaSql } from './league';
 // the signature below does not track.
 const RECHECK_MS = 60 * 60 * 1000;
 
-/** Every tick advances a bounded number of periods. Cron never publishes prices. */
+/** Reduces a preview to what the job needs, so the parsed result is not held
+ * in memory while publication reads it again. */
+async function prepareSummary(
+  db: D1Database,
+  competitionId: string,
+  periodId: string,
+) {
+  const preview = await prepareSettlement(db, competitionId, periodId);
+  return {
+    runId: preview.id,
+    status: preview.status,
+    notBefore: preview.result.notBefore,
+  };
+}
+
+/**
+ * Every tick advances a bounded number of periods. A ready settlement
+ * publishes once its publication time arrives (D36).
+ */
 export async function runMarketJobs(
   db: D1Database,
   dispatch: DispatchConfig = {},
@@ -26,9 +44,8 @@ export async function runMarketJobs(
     .all<{ id: string }>();
   const refreshFailures: string[] = [];
   for (const c of competitions.results) {
-    // D28: fill orders from a locked week once the next week is open. A
-    // failure leaves them pending for the next tick.
-    await fillPendingOrders(db, c.id).catch(() => null);
+    // Player locks are set before orders fill, so a new week's orders wait
+    // for players whose games have started (D35).
     try {
       await refreshMarketDeadline(db, c.id);
     } catch {
@@ -47,6 +64,9 @@ export async function runMarketJobs(
         )
         .run();
     }
+    // D28: fill orders from a locked week once the next week is open. A
+    // failure leaves them pending for the next tick.
+    await fillPendingOrders(db, c.id).catch(() => null);
   }
   // A failed start is recorded and retried; it never stops the market job.
   const scheduleRefresh: DispatchStatus = await dispatchScheduleRefresh(
@@ -74,13 +94,25 @@ export async function runMarketJobs(
     let status = 'COMPLETE',
       detail: Record<string, unknown>;
     try {
-      const preview = await prepareSettlement(
+      const preview = await prepareSummary(
         db,
         period.competition_id,
         period.id,
       );
-      detail = { runId: preview.id, status: preview.status };
+      detail = { runId: preview.runId, status: preview.status };
       if (preview.status === 'PREPARING') status = 'RUNNING';
+      else if (preview.status === 'READY' && Date.now() >= preview.notBefore) {
+        // D36: the import's checks passed and the preview is complete, so the
+        // settlement publishes without waiting for an administrator.
+        await publishSettlement(
+          db,
+          period.competition_id,
+          preview.runId,
+          null,
+          'Published automatically when the settlement was ready (D36)',
+        );
+        detail = { runId: preview.runId, status: 'PUBLISHED' };
+      }
     } catch (error) {
       status = 'FAILED';
       detail = {

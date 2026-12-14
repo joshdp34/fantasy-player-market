@@ -261,3 +261,37 @@ test('labels final standings and closes trading during the offseason', async ({
     ),
   ).toBeVisible();
 });
+
+test('shows player locks and orders a locked player while the week is open (D35)', async ({
+  page,
+}) => {
+  const f = await participantBrowser(page);
+  const [qb, wr] = f.state.market.prices as { locksAt?: number }[];
+  qb!.locksAt = Date.now() - 1000;
+  wr!.locksAt = Date.now() + 86400000;
+  await page.goto('/competitions');
+  await page.getByRole('link', { name: /Autumn league/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Competition navigation' })
+    .getByRole('link', { name: 'Market', exact: true })
+    .click();
+  const row = (name: string) =>
+    page.getByRole('row').filter({ has: page.getByRole('link', { name }) });
+  await expect(row('Alex Rivers').getByRole('cell').nth(2)).toHaveText(
+    'Locked',
+  );
+  await expect(row('Sam Fields').getByRole('cell').nth(2)).not.toHaveText(
+    'Locked',
+  );
+  await page.getByLabel('Tradable now').check();
+  await expect(page.getByRole('link', { name: 'Alex Rivers' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Sam Fields' })).toBeVisible();
+  await page.getByLabel('Tradable now').uncheck();
+  await page.getByRole('link', { name: 'Alex Rivers', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Preview trade' }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole('heading', { name: 'Place an order' }),
+  ).toBeVisible();
+});

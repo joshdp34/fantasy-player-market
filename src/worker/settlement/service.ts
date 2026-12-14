@@ -15,6 +15,7 @@ import {
 import { readParts, writeParts, type StoredRef } from '../db/parts';
 import { calculateSettlement, type SettlementResult } from './calculate';
 import { scheduleExpiry, weekSchedule } from './schedule';
+import { refreshMarketDeadline } from './lifecycle';
 
 interface Run {
   id: string;
@@ -272,7 +273,8 @@ async function publishBatch(
   run: Run,
   state: MarketState,
   result: SettlementResult,
-  actor: string,
+  // Null for automatic publication by the market job (D36).
+  actor: string | null,
   reason: string,
 ) {
   const now = Date.now(),
@@ -301,7 +303,7 @@ async function publishBatch(
     state.competitionId,
     state.periodId,
     run.state_json,
-    actor,
+    actor ?? undefined,
   );
   const completeId = crypto.randomUUID();
   const writes: D1PreparedStatement[] = [
@@ -460,7 +462,8 @@ export async function publishSettlement(
   db: D1Database,
   competitionId: string,
   id: string,
-  actor: string,
+  // Null for automatic publication by the market job (D36).
+  actor: string | null,
   reason: string,
 ) {
   let run = await getSettlement(db, competitionId, id);
@@ -492,8 +495,11 @@ export async function publishSettlement(
       actor,
       reason,
     );
-    return { runId: id, priceVersionId: `price:${id}`, status: 'PUBLISHED' };
   } finally {
     await releaseSettlementLease(db, lease);
   }
+  // D35: set the new week's player locks at once. A failure leaves the week
+  // locking at its first game until the next market job sets them.
+  await refreshMarketDeadline(db, competitionId).catch(() => null);
+  return { runId: id, priceVersionId: `price:${id}`, status: 'PUBLISHED' };
 }

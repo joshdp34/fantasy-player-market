@@ -73,7 +73,7 @@ wrangler.jsonc defines local, staging and production configurations. Hosted data
 
 Use `npm run deploy:staging` or `npm run deploy:production` only during the deployment phase. They require real D1 IDs, reject unsafe settings, build the selected environment and call Wrangler. See docs/DEPLOYMENT.md.
 
-Cloudflare Cron is configured every five minutes to lock deadlines and prepare settlement previews. It never publishes prices. The R data and schedule workflows require the endpoint URL, import secret and schedule-enable variable described in docs/IMPORTING.md. Hosted activation remains part of deployment.
+Cloudflare Cron is configured every five minutes to set player locks, lock deadlines, prepare settlement previews and publish them once ready (D35 and D36). The R data and schedule workflows require the endpoint URL, import secret and schedule-enable variable described in docs/IMPORTING.md. Hosted activation remains part of deployment.
 
 ## Repository layout
 
