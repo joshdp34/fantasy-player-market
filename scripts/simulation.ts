@@ -305,16 +305,31 @@ export async function runSimulation(
     )
     .bind(competitionId)
     .all<{ userId: string; playerId: string; quantity: number }>();
+  // D35: an earlier order for a player who is locked this week waits for a
+  // later week, so it does not hold up this run.
   const { results: orders } = await db
     .prepare(
-      `SELECT o.user_id AS userId,o.idempotency_key AS key,o.placed_period_id AS periodId,o.status FROM pending_orders o JOIN users u ON u.id=o.user_id AND u.is_sim=1
-      WHERE o.competition_id=? AND (o.status='PENDING' OR o.placed_period_id=?)`,
+      `SELECT o.user_id AS userId,o.player_id AS playerId,o.idempotency_key AS key,o.placed_period_id AS periodId,o.status,
+        COALESCE((SELECT locks_at FROM period_player_locks l WHERE l.competition_id=o.competition_id AND l.market_period_id=p.id AND l.player_id=o.player_id),
+          CASE WHEN p.player_locks_at IS NULL THEN p.closes_at ELSE 0 END)<=CAST(unixepoch('subsec')*1000 AS INTEGER) AS locked
+      FROM pending_orders o JOIN users u ON u.id=o.user_id AND u.is_sim=1 JOIN market_periods p ON p.id=?
+      WHERE o.competition_id=? AND (o.status='PENDING' OR o.placed_period_id=p.id)`,
     )
-    .bind(competitionId, period.id)
-    .all<{ userId: string; key: string; periodId: string; status: string }>();
-  const waiting = orders.filter(
+    .bind(period.id, competitionId)
+    .all<{
+      userId: string;
+      playerId: string;
+      key: string;
+      periodId: string;
+      status: string;
+      locked: number;
+    }>();
+  const earlier = orders.filter(
     (o) => o.status === 'PENDING' && o.periodId !== period.id,
-  ).length;
+  );
+  const waiting = locked ? 0 : earlier.filter((o) => !o.locked).length;
+  // A user's players with an earlier order still queued are left alone.
+  const queued = new Set(earlier.map((o) => `${o.userId}|${o.playerId}`));
   if (waiting)
     throw new Error(
       `${waiting} earlier simulated orders are still being filled. Run this again when they finish.`,
@@ -352,7 +367,9 @@ export async function runSimulation(
     plans.push({
       userId: member.id,
       turn,
-      changes: planChanges(holdings, targets),
+      changes: planChanges(holdings, targets).filter(
+        (c) => !queued.has(`${member.id}|${c.playerId}`),
+      ),
     });
   }
   // Users take their turns in random order.
