@@ -151,7 +151,11 @@ export type Portfolio = ReturnType<typeof valuePortfolio> & {
     cash_balance_cents: number;
   };
 };
-export type Rankings = ReturnType<typeof rankPortfolios>;
+export type Rankings = Omit<ReturnType<typeof rankPortfolios>, 'window'> & {
+  window: ReturnType<typeof rankPortfolios>['window'] | 'live';
+  /** Set on the live ranking (D37): when its values were taken. */
+  asOf?: number;
+};
 export interface Trade {
   id: string;
   playerId: string;

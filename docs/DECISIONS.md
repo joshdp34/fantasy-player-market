@@ -393,6 +393,16 @@ Accepted by the user on December 14, 2026, for the NFL and men's college basketb
 
 The audit log records an automatic publication with no actor and the reason "Published automatically when the settlement was ready (D36)". Additions an administrator requests after the import enter at the following settlement, because the week has usually published by then.
 
+## D37: Live rankings
+
+Requested by the user on December 15, 2026. Rankings add a Live window that values each member's cash and shares at the market's current live prices (D32), the prices the market page shows, and ranks members by that total. Its return uses each member's starting cash. It changes with every trade and is the window the rankings page opens on.
+
+- Live values are read on request and never stored. The published windows (overall, weekly, four weeks and season to date) still come only from published settlements, so this changes the rule that rankings show only published standings, not how those are calculated.
+- A member's live total is public to other members, as published totals already are. Share counts, holdings and demand are used in the calculation and never sent.
+- A holding with no price in the active version leaves that member unranked in the Live window rather than valued low.
+
+No migration is needed.
+
 ## Step 1 status
 
 Rule documentation and the reference fixture are complete. D01 and D16 record the user's answers. Remaining proposals are identified at their dependent build steps; they have not been silently approved. No new rule decision is needed to scaffold the app in step 2.

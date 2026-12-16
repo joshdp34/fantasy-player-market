@@ -160,6 +160,46 @@ it('keeps staged values hidden and exposes only completed published activity', a
     rows: [{ rank: null, unavailableReason: 'JOINED_DURING_WINDOW' }],
   });
 });
+it('ranks live values at the market prices during the week (D37)', async () => {
+  await f.close();
+  f = await settlementDatabase(1, { formulaVersion: 'fpm-v2' });
+  await trade('buy', 5);
+  const market = (await (await call('a/market')).json()) as {
+    prices: {
+      playerId: string;
+      priceCents: number;
+      openingPriceCents: number;
+    }[];
+  };
+  const { priceCents: price, openingPriceCents: opening } = market.prices.find(
+    (p) => p.playerId === playerId,
+  )!;
+  // The purchase moved the live price.
+  expect(price).toBeGreaterThan(opening);
+  const { cashCents } = (await (await call('a/portfolio')).json()) as {
+    cashCents: number;
+  };
+  const live = await call('a/leaderboard?window=live');
+  const text = await live.clone().text();
+  expect(await live.json()).toMatchObject({
+    window: 'live',
+    rows: [
+      {
+        userId: 'alice',
+        rank: 1,
+        totalCents: cashCents + 5 * price,
+        baselineCents: 1000000,
+        unavailableReason: null,
+      },
+    ],
+  });
+  // Share counts and demand stay private.
+  expect(text).not.toMatch(/quantity|net|opening|shares/i);
+  // The published overall ranking does not move with the trade.
+  expect(await (await call('a/leaderboard')).json()).toMatchObject({
+    rows: [{ totalCents: cashCents + 5 * opening }],
+  });
+});
 it('serves published player research without exposing current demand or staged history', async () => {
   await f.run('UPDATE players SET team=? WHERE id=?', 'PIT', playerId);
   await trade('buy', 5);

@@ -20,6 +20,8 @@ import {
   type TradedPeriod,
 } from '../../shared/price-path';
 
+/** Pricing settings as engine config, from competition_settings `s`. */
+export const pricingJson = `json_object('weights',json(s.performance_weights_json),'basePrice',s.base_price_cents/100.0,'performanceMultiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0)`;
 export const publishedMarketRoutes = new Hono<AuthEnv>();
 publishedMarketRoutes.get('/:competitionId/market', async (c) => {
   const session = await requireSession(c, false);
@@ -35,7 +37,7 @@ publishedMarketRoutes.get('/:competitionId/market', async (c) => {
     'periodId',p.id,'status',CASE WHEN c.status<>'ACTIVE' THEN c.status WHEN c.continuous=1 AND p.status='COMPLETED' THEN 'OFFSEASON' WHEN c.ends_at<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'COMPLETED' WHEN p.status='OPEN' AND p.opens_at>CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'DRAFT' WHEN p.status='OPEN' AND p.closes_at<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'LOCKED' WHEN p.status='OPEN' AND p.schedule_expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'PAUSED' ELSE p.status END,
     'cutoff',p.closes_at,'timeZone','America/Chicago',
     'serverNow',CAST(unixepoch('subsec')*1000 AS INTEGER),'week',p.week,'season',p.season,'scheduleExpiresAt',p.schedule_expires_at,'memberStatus',m.status,
-    'pricing',json_object('weights',json(s.performance_weights_json),'basePrice',s.base_price_cents/100.0,'performanceMultiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0),
+    'pricing',${pricingJson},
     'scoring',json(s.fantasy_scoring_json),'formulaVersion',s.formula_version,
     'standings',json((SELECT json_group_array(json_object('userId',s.user_id,'totalCents',s.total_portfolio_value_cents,'rank',s.leaderboard_rank)) FROM (SELECT * FROM portfolio_snapshots WHERE competition_id=c.id AND price_version_id=v.id ORDER BY leaderboard_rank,user_id) s))) AS body
     FROM competitions c JOIN competition_members m ON m.competition_id=c.id AND m.user_id=? AND m.status IN ('ACTIVE','SUSPENDED')
@@ -88,7 +90,7 @@ publishedMarketRoutes.get('/:competitionId/ticker', async (c) => {
   const session = await requireSession(c, false);
   const row = await c.env.DB.prepare(
     `SELECT json_object('competitionId',c.id,'league',c.league,'week',p.week,'formulaVersion',s.formula_version,
-    'pricing',json_object('weights',json(s.performance_weights_json),'basePrice',s.base_price_cents/100.0,'performanceMultiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0),
+    'pricing',${pricingJson},
     'prices',json((SELECT json_group_array(json_object('playerId',mp.player_id,'name',a.display_name,'position',a.position,'team',a.team,
       'priceCents',mp.final_price_cents,'previousCents',COALESCE(mp.previous_price_cents,mp.final_price_cents),
       'liveOpening',CASE WHEN s.formula_version='fpm-v2' AND p.opening_price_version_id=v.id THEN COALESCE(oo.quantity,0) END,
@@ -225,7 +227,7 @@ publishedMarketRoutes.get(
       ).bind(...args),
       c.env.DB.prepare(
         `SELECT s.formula_version formulaVersion,mp.final_price_cents openingPriceCents,COALESCE(oo.quantity,0) openingShares,
-        json_object('weights',json(s.performance_weights_json),'basePrice',s.base_price_cents/100.0,'performanceMultiplier',s.performance_multiplier,'alpha',s.smoothing_alpha,'lambda',s.demand_lambda,'liquidityFloor',s.liquidity_parameter,'maxWeeklyChange',s.maximum_weekly_change,'minPrice',s.minimum_price_cents/100.0,'maxPrice',s.maximum_price_cents/100.0) pricing,
+        ${pricingJson} pricing,
         (SELECT json_group_array(json_array(t.created_at,CASE t.trade_type WHEN 'BUY' THEN t.quantity ELSE -t.quantity END))
           FROM (SELECT created_at,trade_type,quantity FROM trades WHERE competition_id=p.competition_id AND market_period_id=p.id AND player_id=mp.player_id ORDER BY created_at,rowid) t) trades
         ${scope}

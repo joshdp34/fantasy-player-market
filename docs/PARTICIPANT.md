@@ -1,10 +1,10 @@
 # Participant interface
 
-Step 10 connects membership, research, trading and portfolio screens to the authenticated Worker APIs. Choose a username and join an open competition from Account, then open `/competitions` or select Open competition. Rankings show usernames, with Overall, Weekly, Four weeks and Season to date windows. In the offseason the rankings page labels the week-18 standings as final for that season. Each competition has dashboard, market, portfolio, rankings and rules routes under `/competitions/:competitionId`. Player research is at `/competitions/:competitionId/players/:playerId`.
+Step 10 connects membership, research, trading and portfolio screens to the authenticated Worker APIs. Choose a username and join an open competition from Account, then open `/competitions` or select Open competition. Rankings show usernames, with Live, Overall, Weekly, Four weeks and Season to date windows; the page opens on Live (D37). In the offseason the rankings page labels the week-18 standings as final for that season. Each competition has dashboard, market, portfolio, rankings and rules routes under `/competitions/:competitionId`. Player research is at `/competitions/:competitionId/players/:playerId`.
 
 ## Published data
 
-The dashboard displays current cash and marked holdings, season return, the last published weekly return, price movers and recent transactions. Rankings use published settlement snapshots. Open-period purchases and sales do not change those standings. Missing ranking windows and admission baselines have explicit explanations.
+The dashboard displays current cash and marked holdings, season return, the last published weekly return, price movers and recent transactions. The Live ranking values members at the current live prices and changes with every trade. The other rankings use published settlement snapshots, and open-period purchases and sales do not change them. Missing ranking windows and admission baselines have explicit explanations.
 
 The browser loads the market version first, requests rankings for that version, and compares the portfolio and a final market read before displaying the group. It retries publication races up to three times. A refresh failure labels the previous values and disables new trades. Authentication or membership failures remove the private view. The competition and signed-in user scope the mounted view and trade recovery record.
 

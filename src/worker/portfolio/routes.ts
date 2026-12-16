@@ -134,7 +134,7 @@ portfolioRoutes.get('/:competitionId/leaderboard', async (c) => {
   const query = parse(
     z.strictObject({
       window: z
-        .enum(['season', 'weekly', 'four-week', 'season-to-date'])
+        .enum(['live', 'season', 'weekly', 'four-week', 'season-to-date'])
         .default('season'),
       priceVersionId: identity.optional(),
     }),

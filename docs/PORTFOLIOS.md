@@ -22,7 +22,7 @@ Active and suspended members can read these endpoints. Withdrawn members and out
 
 ## Ranking baselines
 
-D07 was approved November 26, 2026. GET `/api/competitions/:competitionId/leaderboard` accepts `window=season` (the overall ranking), `weekly`, `four-week` or `season-to-date`; the default is season. Responses include the target `period`, `season` and `week`. Optional `priceVersionId` selects a published version in that competition. Omitting it uses the active published version. Unknown, staged and cross-competition versions return 404.
+D07 was approved November 26, 2026. GET `/api/competitions/:competitionId/leaderboard` accepts `window=season` (the overall ranking), `weekly`, `four-week`, `season-to-date` or `live`; the default is season. D37's `live` window values each member's cash and shares at the current live prices (D32), ranks by total value against starting cash, and adds `asOf`. It is read on request, never stored, and sends no share counts. Responses include the target `period`, `season` and `week`. Optional `priceVersionId` selects a published version in that competition. Omitting it uses the active published version. Unknown, staged and cross-competition versions return 404.
 
 Season ranks compare total portfolio values. Season return compares each member's published value with their starting credit. Weekly return compares a settlement with the immediately preceding period's settlement. Four-week return compares it with the settlement four periods earlier. When a window begins at period 1, its baseline is starting cash. A week-5 four-week return therefore compares week 5 with week 1; a week-4 four-week return compares week 4 with starting cash.
 

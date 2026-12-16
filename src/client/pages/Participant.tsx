@@ -84,7 +84,13 @@ export function Participant({
             api<History>(`${base(competitionId)}/portfolio/history`),
             api<TradePage>(`${base(competitionId)}/trades?limit=20`),
             ...(
-              ['season', 'weekly', 'four-week', 'season-to-date'] as const
+              [
+                'live',
+                'season',
+                'weekly',
+                'four-week',
+                'season-to-date',
+              ] as const
             ).map((window) =>
               api<Rankings>(
                 `${base(competitionId)}/leaderboard?window=${window}&priceVersionId=${encodeURIComponent(market.priceVersionId)}`,

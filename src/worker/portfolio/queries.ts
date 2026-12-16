@@ -6,6 +6,12 @@ import {
   type RankingInput,
   type RankingWindow,
 } from '../../shared/portfolio';
+import {
+  LIVE_FORMULA_VERSION,
+  livePriceCents,
+  type PricingConfig,
+} from '../../shared/engine/pricing';
+import { pricingJson } from '../settlement/published';
 
 export const readableMember = "m.status IN ('ACTIVE','SUSPENDED')";
 export async function readPortfolio(
@@ -66,7 +72,7 @@ export async function readRankings(
   db: D1Database,
   competitionId: string,
   userId: string,
-  window: RankingWindow,
+  window: RankingWindow | 'live',
   version?: string,
 ) {
   const row = await db
@@ -84,6 +90,7 @@ export async function readRankings(
   if (!row)
     throw new AuthError(404, 'NOT_FOUND', 'Published standings not found.');
   const input = JSON.parse(row.body) as RankingInput;
+  if (window === 'live') return liveRankings(db, competitionId, input);
   // Before the first settlement there is no snapshot to rank. The overall
   // ranking then uses each member's cash and holdings at the published
   // opening prices, the same single version as the portfolio read.
@@ -120,4 +127,95 @@ export async function readRankings(
     }));
   }
   return rankPortfolios(input, window);
+}
+
+/**
+ * D37: the live ranking values each member's cash and shares at the current
+ * live prices, the ones the market page shows, and ranks them by total value
+ * against starting cash. It changes with every trade and is replaced by
+ * nothing: published windows still come only from settlements. Share counts
+ * and demand are used here and never sent.
+ */
+async function liveRankings(
+  db: D1Database,
+  competitionId: string,
+  input: RankingInput,
+) {
+  const [prices, holdings, cash] = await db.batch([
+    db
+      .prepare(
+        `SELECT mp.player_id AS playerId,mp.final_price_cents AS priceCents,s.formula_version AS formula,${pricingJson} AS pricing,
+        CASE WHEN p.opening_price_version_id=v.id THEN COALESCE(oo.quantity,0) END AS opening,
+        CASE WHEN p.opening_price_version_id=v.id THEN COALESCE(d.shares_bought-d.shares_sold,0) END AS net
+        FROM competitions c JOIN price_versions v ON v.competition_id=c.id AND v.id=c.active_price_version_id AND v.status='PUBLISHED'
+        JOIN market_periods p ON p.competition_id=c.id AND p.id=c.current_period_id
+        JOIN competition_settings s ON s.competition_id=c.id AND s.version=p.settings_version
+        JOIN market_prices mp ON mp.competition_id=c.id AND mp.price_version_id=v.id
+        LEFT JOIN period_opening_ownership oo ON oo.competition_id=c.id AND oo.market_period_id=p.id AND oo.player_id=mp.player_id
+        LEFT JOIN period_player_demand d ON d.competition_id=c.id AND d.market_period_id=p.id AND d.player_id=mp.player_id
+        WHERE c.id=? AND mp.player_id IN (SELECT player_id FROM holdings WHERE competition_id=c.id AND quantity>0)`,
+      )
+      .bind(competitionId),
+    db
+      .prepare(
+        'SELECT user_id AS userId,player_id AS playerId,quantity FROM holdings WHERE competition_id=? AND quantity>0',
+      )
+      .bind(competitionId),
+    db
+      .prepare(
+        'SELECT user_id AS userId,cash_balance_cents AS cashCents FROM competition_members WHERE competition_id=?',
+      )
+      .bind(competitionId),
+  ]);
+  const live = new Map<string, number>();
+  for (const row of prices!.results as {
+    playerId: string;
+    priceCents: number;
+    formula: string;
+    pricing: string;
+    opening: number | null;
+    net: number | null;
+  }[])
+    live.set(
+      row.playerId,
+      row.formula === LIVE_FORMULA_VERSION &&
+        row.opening !== null &&
+        row.net !== null
+        ? livePriceCents(
+            {
+              openingPriceCents: row.priceCents,
+              netShares: row.net,
+              startingSharesOutstanding: row.opening,
+            },
+            JSON.parse(row.pricing) as PricingConfig,
+          )
+        : row.priceCents,
+    );
+  const totals = new Map<string, number>();
+  for (const row of cash!.results as { userId: string; cashCents: number }[])
+    totals.set(row.userId, row.cashCents);
+  for (const row of holdings!.results as {
+    userId: string;
+    playerId: string;
+    quantity: number;
+  }[]) {
+    const price = live.get(row.playerId);
+    // A holding without a price cannot be valued, so the member is left
+    // unranked rather than valued low.
+    if (price === undefined) totals.delete(row.userId);
+    else if (totals.has(row.userId))
+      totals.set(row.userId, totals.get(row.userId)! + row.quantity * price);
+  }
+  const ranking = rankPortfolios(
+    {
+      ...input,
+      snapshots: [...totals].map(([userId, totalCents]) => ({
+        userId,
+        period: input.targetPeriod,
+        totalCents,
+      })),
+    },
+    'season',
+  );
+  return { ...ranking, window: 'live' as const, asOf: Date.now() };
 }
