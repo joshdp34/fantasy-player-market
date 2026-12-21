@@ -168,7 +168,12 @@ it('stops at the weekly limit and shows the live price without net shares', asyn
   expect(market.prices.find((p) => p.playerId === 'rb')).toMatchObject({
     priceCents: 10000,
   });
-  // The ticker lists the moved player only, by its live price.
+  // The ticker lists the moved player only, by its live price, with his
+  // team's stored name in place of its ID.
+  await fixture.run("UPDATE players SET team='101' WHERE id='qb'");
+  await fixture.run(
+    "INSERT INTO team_names(league,team_id,name,updated_at) SELECT league,'101','Lakeside',1 FROM competitions WHERE id='a'",
+  );
   const ticker = await (await request('competitions/a/ticker')).json();
   expect(ticker).toEqual({
     competitionId: 'a',
@@ -180,7 +185,7 @@ it('stops at the weekly limit and shows the live price without net shares', asyn
           {
             playerId: 'qb',
             name: 'Test qb',
-            team: null,
+            team: 'Lakeside',
             priceCents: 10600,
             changePercent: 6,
           },

@@ -91,11 +91,12 @@ publishedMarketRoutes.get('/:competitionId/ticker', async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT json_object('competitionId',c.id,'league',c.league,'week',p.week,'formulaVersion',s.formula_version,
     'pricing',${pricingJson},
-    'prices',json((SELECT json_group_array(json_object('playerId',mp.player_id,'name',a.display_name,'position',a.position,'team',a.team,
+    'prices',json((SELECT json_group_array(json_object('playerId',mp.player_id,'name',a.display_name,'position',a.position,'team',COALESCE(tn.name,a.team),
       'priceCents',mp.final_price_cents,'previousCents',COALESCE(mp.previous_price_cents,mp.final_price_cents),
       'liveOpening',CASE WHEN s.formula_version='fpm-v2' AND p.opening_price_version_id=v.id THEN COALESCE(oo.quantity,0) END,
       'liveNet',CASE WHEN s.formula_version='fpm-v2' AND p.opening_price_version_id=v.id THEN COALESCE(d.shares_bought-d.shares_sold,0) END))
       FROM market_prices mp JOIN players a ON a.id=mp.player_id
+      LEFT JOIN team_names tn ON tn.league=c.league AND tn.team_id=a.team
       LEFT JOIN period_opening_ownership oo ON oo.competition_id=mp.competition_id AND oo.market_period_id=p.id AND oo.player_id=mp.player_id
       LEFT JOIN period_player_demand d ON d.competition_id=mp.competition_id AND d.market_period_id=p.id AND d.player_id=mp.player_id
       WHERE mp.competition_id=c.id AND mp.price_version_id=v.id))) AS body

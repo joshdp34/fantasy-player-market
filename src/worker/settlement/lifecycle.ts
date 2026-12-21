@@ -75,6 +75,26 @@ export async function refreshMarketDeadline(
     Math.min(closesAt, locks.nextLock),
   );
   const teams = JSON.stringify(locks.teams);
+  // D38: a week paused because its schedule went stale or could not be read
+  // reopens once a fresh schedule arrives. A pause an administrator chose
+  // stays until an administrator resumes it.
+  const resumable = `status='PAUSED' AND ?>CAST(unixepoch('subsec')*1000 AS INTEGER) AND COALESCE(not_before,0)<=CAST(unixepoch('subsec')*1000 AS INTEGER)
+    AND COALESCE((SELECT json_extract(a.details_json,'$.to') FROM audit_logs a WHERE a.competition_id=market_periods.competition_id AND a.action='MARKET_STATE_CHANGED'
+      AND json_extract(a.details_json,'$.periodId')=market_periods.id ORDER BY a.rowid DESC LIMIT 1),'')<>'PAUSED'`;
+  const resumeAudit = db
+    .prepare(
+      `INSERT INTO audit_logs(id,competition_id,action,reason,details_json)
+      SELECT ?,?,'MARKET_STATE_CHANGED','Resumed automatically after a fresh schedule (D38)',? FROM market_periods
+      WHERE id=? AND ${resumable} AND ?>CAST(unixepoch('subsec')*1000 AS INTEGER)`,
+    )
+    .bind(
+      crypto.randomUUID(),
+      competitionId,
+      JSON.stringify({ periodId: row.id, from: 'PAUSED', to: 'OPEN' }),
+      row.id,
+      expires,
+      closesAt,
+    );
   const audit = (action: string, reason: string, when: string) =>
     db
       .prepare(
@@ -94,16 +114,26 @@ export async function refreshMarketDeadline(
       );
   if (initial) {
     await db.batch([
+      resumeAudit,
       db
         .prepare(
           `UPDATE market_periods SET player_locks_at=?,closes_at=MAX(?,opens_at+1),schedule_expires_at=?,status=CASE
           WHEN MAX(?,opens_at+1)<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'LOCKED'
           WHEN ?<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN CASE WHEN status IN ('OPEN','LOCKED') THEN 'PAUSED' ELSE status END
-          WHEN status='LOCKED' THEN 'OPEN' ELSE status END
+          WHEN status='LOCKED' THEN 'OPEN' WHEN ${resumable} THEN 'OPEN' ELSE status END
           WHERE id=? AND player_locks_at IS NULL AND status IN ('DRAFT','OPEN','PAUSED','LOCKED')
             AND NOT EXISTS(SELECT 1 FROM settlement_runs WHERE market_period_id=?)`,
         )
-        .bind(now, closesAt, expires, closesAt, expires, row.id, row.id),
+        .bind(
+          now,
+          closesAt,
+          expires,
+          closesAt,
+          expires,
+          expires,
+          row.id,
+          row.id,
+        ),
       db
         .prepare(
           `INSERT INTO period_player_locks(competition_id,market_period_id,player_id,locks_at)
@@ -130,6 +160,7 @@ export async function refreshMarketDeadline(
     return;
   }
   await db.batch([
+    resumeAudit,
     db
       .prepare(
         `UPDATE period_player_locks SET locks_at=n.locks_at FROM (${playerLocksSql} GROUP BY cp.player_id) n
@@ -141,10 +172,11 @@ export async function refreshMarketDeadline(
       .prepare(
         `UPDATE market_periods SET closes_at=MIN(closes_at,?),schedule_expires_at=?,status=CASE
         WHEN MIN(closes_at,?)<=CAST(unixepoch('subsec')*1000 AS INTEGER) THEN 'LOCKED'
-        WHEN ?<=CAST(unixepoch('subsec')*1000 AS INTEGER) AND status='OPEN' THEN 'PAUSED' ELSE status END
+        WHEN ?<=CAST(unixepoch('subsec')*1000 AS INTEGER) AND status='OPEN' THEN 'PAUSED'
+        WHEN ${resumable} THEN 'OPEN' ELSE status END
         WHERE id=? AND status IN ('DRAFT','OPEN','PAUSED')`,
       )
-      .bind(closesAt, expires, closesAt, expires, row.id),
+      .bind(closesAt, expires, closesAt, expires, expires, row.id),
     audit(
       'SCHEDULE_REFRESHED',
       'Imported schedule applied',

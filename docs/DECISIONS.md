@@ -403,6 +403,16 @@ Requested by the user on December 15, 2026. Rankings add a Live window that valu
 
 No migration is needed.
 
+## D38: Automatic resume after a fresh schedule
+
+Requested by the user on December 21, 2026, after NFL week 15 stayed paused although its schedule had refreshed. A week that paused because its schedule went stale or could not be read reopens on the next market job once a fresh schedule arrives, a game is still to start and its publication time has come. This replaces the rule that only an administrator resumes such a week.
+
+- A pause an administrator chose stays until an administrator resumes it. The market job checks the latest state change recorded for the week, and resumes only when that change was not a pause.
+- The automatic resume writes a `MARKET_STATE_CHANGED` audit entry with no actor and the reason "Resumed automatically after a fresh schedule (D38)".
+- It applies to both leagues. Player locks (D35) still decide which players can trade after the week reopens.
+
+No migration is needed.
+
 ## Step 1 status
 
 Rule documentation and the reference fixture are complete. D01 and D16 record the user's answers. Remaining proposals are identified at their dependent build steps; they have not been silently approved. No new rule decision is needed to scaffold the app in step 2.

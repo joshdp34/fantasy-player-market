@@ -225,3 +225,61 @@ it('does not reopen a week that has a settlement run', async () => {
     ),
   ).rejects.toThrow();
 });
+
+it('resumes a stale-schedule pause after a fresh schedule but keeps an administrator pause (D38)', async () => {
+  const now = Date.now();
+  await f.run("UPDATE players SET team='DAL' WHERE id IN ('qb','rb','te')");
+  const schedule = {
+    season: 2026,
+    retrievedAt: new Date(now).toISOString(),
+    source: 'https://example.test/schedule',
+    complete: true,
+    games: [
+      {
+        id: 'sun',
+        week: 1,
+        homeTeam: 'DAL',
+        awayTeam: 'NYG',
+        kickoffAt: new Date(now + 3 * HOUR).toISOString(),
+        status: 'SCHEDULED',
+      },
+    ],
+  };
+  await storeSchedule(f.db, schedule);
+  await refreshMarketDeadline(f.db, 'a');
+  const status = async () =>
+    (
+      (await f.first("SELECT status FROM market_periods WHERE id='p-a'")) as {
+        status: string;
+      }
+    ).status;
+  expect(await status()).toBe('OPEN');
+
+  // The schedule went stale, so the week paused.
+  await f.run(
+    "UPDATE market_periods SET status='PAUSED',schedule_expires_at=1 WHERE id='p-a'",
+  );
+  schedule.retrievedAt = new Date(now + 1).toISOString();
+  await storeSchedule(f.db, schedule);
+  await refreshMarketDeadline(f.db, 'a');
+  expect(await status()).toBe('OPEN');
+  expect(
+    await f.first(
+      "SELECT actor_user_id,reason FROM audit_logs WHERE action='MARKET_STATE_CHANGED' AND json_extract(details_json,'$.to')='OPEN'",
+    ),
+  ).toEqual({
+    actor_user_id: null,
+    reason: 'Resumed automatically after a fresh schedule (D38)',
+  });
+  expect((await trade('rb', 'reopened')).quantity).toBe(1);
+
+  // An administrator's pause stays until an administrator resumes.
+  await f.run("UPDATE market_periods SET status='PAUSED' WHERE id='p-a'");
+  await f.run(
+    "INSERT INTO audit_logs(id,competition_id,actor_user_id,action,reason,details_json) VALUES('admin-pause','a','alice','MARKET_STATE_CHANGED','Checking a game',json_object('periodId','p-a','from','OPEN','to','PAUSED'))",
+  );
+  schedule.retrievedAt = new Date(now + 2).toISOString();
+  await storeSchedule(f.db, schedule);
+  await refreshMarketDeadline(f.db, 'a');
+  expect(await status()).toBe('PAUSED');
+});
